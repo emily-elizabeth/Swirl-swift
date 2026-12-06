@@ -214,10 +214,24 @@ final class FileStore {
         }
     }
 
+    /// The attributes of the item at `url`, or of what it points to if it is a
+    /// symlink: files and folders linked into the share are served like any
+    /// other. A link that can't be followed keeps its own attributes and so
+    /// shows up as a file. The original server does both.
+    private static func attributes(of url: URL) -> [FileAttributeKey: Any]? {
+        // realpath and not URL.resolvingSymlinksInPath, which shortens
+        // /private/tmp to /tmp and so ends on a link again.
+        guard let target = realpath(url.path, nil) else {
+            return try? FileManager.default.attributesOfItem(atPath: url.path)
+        }
+        defer { free(target) }
+        return try? FileManager.default.attributesOfItem(atPath: String(cString: target))
+    }
+
     /// `viewDropBoxes` is false for a client that may not look into drop boxes;
     /// a drop box then counts as holding nothing.
     func entry(path: String, url: URL, viewDropBoxes: Bool) -> FileEntry? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        guard let attrs = Self.attributes(of: url) else { return nil }
         let modified = attrs[.modificationDate] as? Date ?? Date(timeIntervalSince1970: 0)
         let created = attrs[.creationDate] as? Date ?? modified
         let isDir = (attrs[.type] as? FileAttributeType) == .typeDirectory
@@ -226,9 +240,8 @@ final class FileStore {
             let count = type == .dropBox && !viewDropBoxes ? 0 : visibleChildren(of: url).count
             return FileEntry(path: path, type: type, size: Int64(count), created: created, modified: modified)
         }
-        // Follow symlinks for size so linked files show their real size.
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path))?[.size] as? NSNumber
-        return FileEntry(path: path, type: .file, size: size?.int64Value ?? 0, created: created, modified: modified)
+        return FileEntry(path: path, type: .file, size: (attrs[.size] as? NSNumber)?.int64Value ?? 0,
+                         created: created, modified: modified)
     }
 
     func list(path: String, viewDropBoxes: Bool) -> [FileEntry] {
@@ -309,6 +322,6 @@ final class FileStore {
     }
 
     static func size(of url: URL) -> Int64 {
-        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        (attributes(of: url)?[.size] as? NSNumber)?.int64Value ?? 0
     }
 }

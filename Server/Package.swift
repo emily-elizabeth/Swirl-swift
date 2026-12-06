@@ -32,5 +32,9 @@ let package = Package(
             name: "swirl",
             dependencies: ["SwirlServer"]
         ),
+        .testTarget(
+            name: "SwirlServerTests",
+            dependencies: ["SwirlServer"]
+        ),
     ]
 )

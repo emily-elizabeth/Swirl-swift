@@ -105,10 +105,17 @@ somewhere else (launchd needs full paths and doesn't expand `~`).
   the replies to `PUT` and `FOLDER` whether a name is taken there.
 - `cipher-name` in 308 Client Information reports the TLS version, because
   NIOSSL doesn't expose the negotiated cipher; `cipher-bits` is 0.
+- Files and folders can be linked into the files folder with symlinks and are
+  then served like any other. Search doesn't look inside linked folders, and
+  the file totals in 200 Server Information don't count what is linked. A
+  folder type set on a linked folder is stored in the folder it points to. A
+  link that leads nowhere shows up as a file that can't be downloaded.
 - Folder downloads (`GET` on a folder) return 520. Wired clients walk folders
   themselves and request each file.
 
 ## Tests
+
+`swift test` runs the unit tests, which need no server.
 
 `Tests/integration_test.py` drives a running server over TLS through checks
 covering every command. Run it against a fresh server root with
