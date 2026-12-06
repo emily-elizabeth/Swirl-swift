@@ -395,7 +395,9 @@ public final class WiredSession {
 
     // MARK: Incoming messages
 
-    private func handle(_ m: WiredMessage) {
+    /// Not private, so that tests can feed in messages without a server. Like
+    /// everything else here, it has to be called on `queue`.
+    func handle(_ m: WiredMessage) {
         switch m.code {
         case 200: serverInformation(m)
         case 201: loginSucceeded(m)
@@ -1095,12 +1097,25 @@ public final class WiredSession {
         let item = transfers[i]
         let offset = m.int64(1)
         let key = m[2]
+        var rt = runtime[item.id] ?? TransferRuntime()
+        // The server picks the offset, but only within what is known to be
+        // good: for a download, the part of the partial file that was asked
+        // to be kept; for an upload, the file itself.
+        let limit: Int64
+        switch item.kind {
+        case .download: limit = min(item.offset, rt.partialURL.map(Wired.fileSize) ?? 0)
+        case .upload: limit = item.size
+        }
+        guard (0...limit).contains(offset) else {
+            transfers[i].state = .failed("The server wants to continue at byte \(offset), which can't be right.")
+            runtime[item.id] = nil
+            return
+        }
         transfers[i].state = .connecting
         transfers[i].offset = offset
         transfers[i].transferred = offset
 
         let mode: DataConnection.Mode
-        var rt = runtime[item.id] ?? TransferRuntime()
         do {
             switch item.kind {
             case .download:
@@ -1112,7 +1127,8 @@ public final class WiredSession {
                 try handle.truncate(atOffset: UInt64(offset))
                 try handle.seek(toOffset: UInt64(offset))
                 rt.handle = handle
-                mode = .download(handle: handle, expected: max(0, item.size - offset))
+                // Not as a subtraction first: the size comes from the server's listing.
+                mode = .download(handle: handle, expected: item.size > offset ? item.size - offset : 0)
             case .upload:
                 let handle = try FileHandle(forReadingFrom: item.localURL)
                 try handle.seek(toOffset: UInt64(offset))
