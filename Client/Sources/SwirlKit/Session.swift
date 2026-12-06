@@ -144,9 +144,14 @@ public final class WiredSession {
     // MARK: Connecting
 
     /// Connects and logs in. `address` may be "host" or "host:port".
+    /// `completion` isn't called if `disconnect()` or another `connect` ends
+    /// the attempt first.
     public func connect(address: String, login: String, password: String,
                         completion: @escaping (Result<Void, Error>) -> Void) {
         disconnect()
+        // Also when there was nothing to disconnect: threads can be opened
+        // and listings asked for while disconnected.
+        resetState()
         let (host, port) = Self.parse(address: address)
         self.host = host
         self.port = port
@@ -165,7 +170,11 @@ public final class WiredSession {
 
         let connection = ControlConnection(queue: queue)
         self.connection = connection
-        connection.onMessage = { [weak self] message in self?.handle(message) }
+        // A connection that was given up may still deliver what it had read.
+        connection.onMessage = { [weak self, weak connection] message in
+            guard let self, let connection, connection === self.connection else { return }
+            self.handle(message)
+        }
         connection.onClose = { [weak self, weak connection] error in
             guard let self, let connection, connection === self.connection else { return }
             self.connectionClosed(error)
@@ -366,8 +375,27 @@ public final class WiredSession {
             listings.removeAll()
         }
         invitations.removeAll()
+        if keepingPublicChat {
+            // The messages stay to be read, but the ids they were kept under
+            // will belong to other users. Counting down from the top gives
+            // ids no server hands out, so nothing can be sent to them.
+            for i in conversations.indices { conversations[i].id = UInt32.max - UInt32(i) }
+        } else {
+            conversations.removeAll()
+            news.removeAll()
+            userAccounts.removeAll()
+            groupAccounts.removeAll()
+            serverInfo = nil
+            banner = nil
+            privileges = Privileges()
+        }
         pendingUserLists.removeAll()
+        pendingNews = nil
         pendingListings.removeAll()
+        pendingSearch.removeAll()
+        pendingUserAccounts.removeAll()
+        pendingGroupAccounts.removeAll()
+        quietFolders.removeAll()
         listCallbacks.removeAll()
         statCallbacks.removeAll()
         infoCallbacks.removeAll()

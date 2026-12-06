@@ -120,6 +120,7 @@ final class ReconnectTests: XCTestCase {
             XCTAssertTrue(lines.contains { $0.hasPrefix("Connection lost") })
             XCTAssertEqual(lines.last { $0 == "Reconnected." }, "Reconnected.")
             XCTAssertEqual(guest.conversations.first?.messages.first?.text, "hello guest", "private messages kept")
+            XCTAssertNil(guest.conversations.first.flatMap { guest.user($0.id) }, "but not under a user id of the old connection")
             XCTAssertEqual(disconnectedEvents, 0, "no 'Disconnected' alert for a drop that was recovered")
             let afterReconnect = lines.split(separator: "Reconnected.", omittingEmptySubsequences: false).last ?? []
             XCTAssertFalse(afterReconnect.contains { $0.contains("changed the topic") }, "the re-sent topic isn't announced as a change")

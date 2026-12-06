@@ -122,6 +122,7 @@ final class SessionModel: ObservableObject {
         lastPassword = password
         session.identity = .init(nick: Preferences.nick, status: Preferences.status, icon: 0, image: Preferences.image)
         session.downloadsFolder = Preferences.downloadsFolder
+        forgetConnection()
         session.connect(address: address, login: login, password: password) { [weak self] result in
             if case .success = result { self?.selection = .chat(1) }
             completion((try? result.get()) != nil)
@@ -144,10 +145,18 @@ final class SessionModel: ObservableObject {
             alert = AlertMessage(title: banned ? "You were banned" : "You were kicked",
                                  message: "By \(by)" + (reason.isEmpty ? "." : ": \(reason)"))
         case .disconnected(let reason):
+            forgetConnection()
             if alert == nil {
                 alert = AlertMessage(title: "Disconnected", message: reason ?? "The server closed the connection.")
             }
         }
+    }
+
+    /// Drops what refers to users and chats of a connection that is over.
+    private func forgetConnection() {
+        selectedConversation = nil
+        invitation = nil
+        userInfo = nil
     }
 
     // MARK: Actions used by several views

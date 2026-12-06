@@ -29,6 +29,8 @@ final class ControlConnection {
     var onMessage: ((WiredMessage) -> Void)?
     var onClose: ((Error?) -> Void)?
     private var closeError: Error?
+    /// Set by `close()`, also while the connection is still being made.
+    private var closeRequested = false
 
     init(queue: DispatchQueue) {
         self.queue = queue
@@ -51,11 +53,16 @@ final class ControlConnection {
                     return channel.eventLoop.makeFailedFuture(error)
                 }
             }
-        bootstrap.connect(host: host, port: port).whenComplete { [weak self] result in
-            guard let self else { return }
+        // Holds on to self until the attempt is over: a channel that comes up
+        // after `close()` still has to be closed by someone.
+        bootstrap.connect(host: host, port: port).whenComplete { result in
             self.queue.async {
                 switch result {
                 case .success(let channel):
+                    guard !self.closeRequested else {
+                        channel.close(promise: nil)
+                        return
+                    }
                     self.channel = channel
                     completion(.success(()))
                 case .failure(let error):
@@ -71,6 +78,7 @@ final class ControlConnection {
     }
 
     func close() {
+        closeRequested = true
         channel?.close(promise: nil)
     }
 

@@ -85,7 +85,9 @@ public struct PrivateMessage: Identifiable, Equatable {
 
 /// A private-message thread with one user.
 public struct Conversation: Identifiable, Equatable {
-    public let id: UInt32 // the other user's id
+    /// The other user's id. Ids only hold for one connection, so after a
+    /// reconnect a thread that was kept gets an id no user has.
+    public internal(set) var id: UInt32
     public var nick: String
     public var messages: [PrivateMessage] = []
     public var unread = 0

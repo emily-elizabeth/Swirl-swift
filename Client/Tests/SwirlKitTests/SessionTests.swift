@@ -332,6 +332,59 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(eventually(admin) { !admin.userAccounts.contains(name) })
     }
 
+    func testWhatIsDoneWhileDisconnectedIsNotCarriedOver() throws {
+        let admin = try connected("Admin", admin: true)
+        on(admin) {
+            admin.disconnect()
+            admin.openConversation(with: 1)
+        }
+        if case .failure(let error) = connect(admin, login: "guest", password: "") { XCTFail("\(error)") }
+        on(admin) { XCTAssertTrue(admin.conversations.isEmpty) }
+    }
+
+    func testAnAbandonedLoginChangesNothing() throws {
+        let s = makeSession("Quitter")
+        var completed = false
+        on(s) {
+            s.connect(address: self.address, login: "guest", password: "") { _ in completed = true }
+            s.disconnect()
+        }
+        // Long enough for the server's replies to an attempt that went ahead.
+        Thread.sleep(forTimeInterval: 1)
+        on(s) {
+            XCTAssertEqual(s.status, .disconnected)
+            XCTAssertTrue(s.users.isEmpty)
+            XCTAssertFalse(completed)
+        }
+    }
+
+    func testNothingIsCarriedOverToTheNextConnection() throws {
+        let admin = try connected("Admin", admin: true)
+        let guest = try connected("Guest")
+        let adminID = admin.queue.sync { admin.myID }
+        on(guest) { guest.sendPrivateMessage("hello", to: adminID) }
+        on(guest) { guest.postNews("news \(UUID().uuidString)") }
+        XCTAssertTrue(eventually(admin) { admin.conversations.count == 1 && !admin.news.isEmpty && admin.banner != nil })
+        XCTAssertTrue(eventually(admin) { admin.privileges.has(.kickUsers) && admin.serverInfo != nil })
+
+        on(admin) { admin.disconnect() }
+        on(admin) {
+            XCTAssertTrue(admin.conversations.isEmpty)
+            XCTAssertTrue(admin.news.isEmpty)
+            XCTAssertNil(admin.banner)
+            XCTAssertNil(admin.serverInfo)
+            XCTAssertEqual(admin.privileges, Privileges())
+        }
+
+        // As a guest this time: nothing of the admin's session may show through.
+        if case .failure(let error) = connect(admin, login: "guest", password: "") { XCTFail("\(error)") }
+        XCTAssertTrue(eventually(admin) { !admin.users.isEmpty && !admin.news.isEmpty })
+        on(admin) {
+            XCTAssertTrue(admin.conversations.isEmpty)
+            XCTAssertFalse(admin.privileges.has(.kickUsers))
+        }
+    }
+
     func testKick() throws {
         let admin = try connected("Admin", admin: true)
         let guest = try connected("Guest")
