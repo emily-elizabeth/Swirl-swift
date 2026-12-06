@@ -126,6 +126,15 @@ extension WiredServer {
         return target
     }
 
+    /// To a client that may not look into drop boxes, nothing inside one
+    /// exists: 520, whether the path is there or not. This comes before any
+    /// look at the path itself, so that both cases also take the same time.
+    private func hideDropBoxContents(_ path: String, from c: Client) throws {
+        if !c.privileges.has(.viewDropboxes) && files.isInDropBox(path, includingSelf: false) {
+            throw WiredError(.fileNotFound)
+        }
+    }
+
     /// A chat the client is in.
     private func memberChat(_ id: UInt32, _ c: Client) throws -> Chat {
         guard let chat = chats[id], chat.contains(c) else { throw WiredError(.permissionDenied) }
@@ -309,7 +318,8 @@ extension WiredServer {
     private func info(_ cmd: Command, _ c: Client) throws {
         try require(c, .getUserInfo)
         let t = try loggedInClient(try id(cmd, 0))
-        let mine = transfers.filter { $0.client === t && $0.state == .running }
+        let viewDropBoxes = c.privileges.has(.viewDropboxes)
+        let mine = transfers.filter { $0.client === t && $0.state == .running && (viewDropBoxes || !$0.inDropBox) }
         let downloads = mine.filter { $0.kind == .download }.map(\.infoField).joined(separator: Wired.gs)
         let uploads = mine.filter { $0.kind == .upload }.map(\.infoField).joined(separator: Wired.gs)
         c.send(.clientInfo, [
@@ -356,13 +366,18 @@ extension WiredServer {
 
     private func list(_ cmd: Command, _ c: Client) throws {
         let (path, url) = try files.resolve(cmd[0])
-        guard files.exists(url).isDirectory else { throw WiredError(.fileNotFound) }
         let files = self.files
         let privileges = c.privileges
+        let viewDropBoxes = privileges.has(.viewDropboxes)
         offload({ () -> ([FileEntry], Int64) in
-            let hidden = !privileges.has(.viewDropboxes) && files.isInDropBox(path, includingSelf: true)
-            let entries = hidden ? [] : files.list(path: path)
-            let free = files.canUpload(into: path, privileges: privileges) ? files.freeSpace(at: url) : 0
+            // A drop box, and any path below it, is an empty folder to a client
+            // that may not look into it, whether that path exists or not. The
+            // free space is that of the box, which is there in either case.
+            let box = viewDropBoxes ? nil : files.dropBox(containing: path, includingSelf: true)
+            guard box != nil || files.exists(url).isDirectory else { throw WiredError(.fileNotFound) }
+            let entries = box == nil ? files.list(path: path, viewDropBoxes: viewDropBoxes) : []
+            let free = files.canUpload(into: path, privileges: privileges)
+                ? files.freeSpace(at: box.map(files.url(for:)) ?? url) : 0
             return (entries, free)
         }) { result in
             guard case .success(let (entries, free)) = result else { c.sendError(.fileNotFound); return }
@@ -373,13 +388,12 @@ extension WiredServer {
 
     private func stat(_ cmd: Command, _ c: Client) throws {
         let (path, url) = try files.resolve(cmd[0])
+        try hideDropBoxContents(path, from: c)
         guard files.exists(url).exists else { throw WiredError(.fileNotFound) }
-        if !c.privileges.has(.viewDropboxes) && files.isInDropBox(path, includingSelf: false) {
-            throw WiredError(.fileNotFound)
-        }
         let files = self.files
+        let viewDropBoxes = c.privileges.has(.viewDropboxes)
         offload({ () -> (FileEntry, String, String)? in
-            guard let e = files.entry(path: path, url: url) else { return nil }
+            guard let e = files.entry(path: path, url: url, viewDropBoxes: viewDropBoxes) else { return nil }
             let checksum = e.type == .file ? FileStore.wiredChecksum(of: url) : ""
             return (e, checksum, files.comment(for: url))
         }) { result in
@@ -410,10 +424,12 @@ extension WiredServer {
         let (path, url) = try files.resolve(cmd[0])
         guard path != "/" else { throw WiredError(.fileExists) }
         let parent = FileStore.parent(of: path)
-        guard files.exists(files.url(for: parent)).isDirectory else { throw WiredError(.fileNotFound) }
+        // Before looking at the parent, so that an account that may not create
+        // folders here learns nothing about what exists.
         guard c.privileges.has(.createFolders) || files.canUpload(into: parent, privileges: c.privileges) else {
             throw WiredError(.permissionDenied)
         }
+        guard files.exists(files.url(for: parent)).isDirectory else { throw WiredError(.fileNotFound) }
         guard !files.exists(url).exists else { throw WiredError(.fileExists) }
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
     }
@@ -422,6 +438,7 @@ extension WiredServer {
         try require(c, .deleteFiles)
         let (path, url) = try files.resolve(cmd[0])
         guard path != "/" else { throw WiredError(.permissionDenied) }
+        try hideDropBoxContents(path, from: c)
         guard files.exists(url).exists else { throw WiredError(.fileNotFound) }
         let files = self.files
         offload({
@@ -443,6 +460,8 @@ extension WiredServer {
         let (fromPath, fromURL) = try files.resolve(cmd[0])
         let (toPath, toURL) = try files.resolve(cmd[1])
         guard fromPath != "/", toPath != "/" else { throw WiredError(.permissionDenied) }
+        try hideDropBoxContents(fromPath, from: c)
+        try hideDropBoxContents(toPath, from: c)
         guard files.exists(fromURL).exists else { throw WiredError(.fileNotFound) }
         guard files.exists(files.url(for: FileStore.parent(of: toPath))).isDirectory else { throw WiredError(.fileNotFound) }
         guard !toPath.hasPrefix(fromPath + "/") else { throw WiredError(.permissionDenied) }
@@ -463,8 +482,11 @@ extension WiredServer {
 
     private func setType(_ cmd: Command, _ c: Client) throws {
         try require(c, .alterFiles)
-        let (_, url) = try files.resolve(cmd[0])
+        let (path, url) = try files.resolve(cmd[0])
+        try hideDropBoxContents(path, from: c)
         guard files.exists(url).isDirectory else { throw WiredError(.fileNotFound) }
+        // Retyping a drop box would open it.
+        if !c.privileges.has(.viewDropboxes) && files.folderType(of: url) == .dropBox { throw WiredError(.permissionDenied) }
         guard let n = Int(cmd[1]), let type = FileType(rawValue: n), type != .file else { throw WiredError(.syntaxError) }
         try files.setFolderType(type, of: url)
     }
@@ -472,6 +494,7 @@ extension WiredServer {
     private func comment(_ cmd: Command, _ c: Client) throws {
         try require(c, .alterFiles)
         let (path, url) = try files.resolve(cmd[0])
+        try hideDropBoxContents(path, from: c)
         guard path != "/", files.exists(url).exists else { throw WiredError(.fileNotFound) }
         try files.setComment(cmd.fields.dropFirst().joined(separator: Wired.fs), for: url)
     }
@@ -481,19 +504,19 @@ extension WiredServer {
     private func get(_ cmd: Command, _ c: Client) throws {
         try require(c, .download)
         let (path, url) = try files.resolve(cmd[0])
+        try hideDropBoxContents(path, from: c)
         let (exists, isDir) = files.exists(url)
         guard exists, !isDir else { throw WiredError(.fileNotFound) }
-        if !c.privileges.has(.viewDropboxes) && files.isInDropBox(path, includingSelf: false) {
-            throw WiredError(.permissionDenied)
-        }
         let limit = c.privileges[.downloadLimit]
         if limit > 0 && transferCount(for: c, kind: .download) >= limit { throw WiredError(.queueLimitExceeded) }
         if transfers.contains(where: { $0.client === c && $0.kind == .download && $0.path == path }) { return }
 
         let size = FileStore.size(of: url)
         let offset = min(max(cmd.int64(1) ?? 0, 0), size)
-        enqueue(Transfer(kind: .download, client: c, path: path, url: url, finalURL: nil,
-                         size: size, offset: offset, speedLimit: c.privileges[.downloadSpeed]))
+        let transfer = Transfer(kind: .download, client: c, path: path, url: url, finalURL: nil,
+                                size: size, offset: offset, speedLimit: c.privileges[.downloadSpeed])
+        transfer.inDropBox = files.isInDropBox(path, includingSelf: false)
+        enqueue(transfer)
     }
 
     private func put(_ cmd: Command, _ c: Client) throws {
@@ -515,6 +538,7 @@ extension WiredServer {
         // second PUT for this file, and the client's upload limit, see it.
         let transfer = Transfer(kind: .upload, client: c, path: path, url: partial, finalURL: url, size: size,
                                 offset: 0, speedLimit: c.privileges[.uploadSpeed], state: .preparing, claims: claims)
+        transfer.inDropBox = files.isInDropBox(path, includingSelf: false)
         transfers.append(transfer)
 
         offload({ () -> Int64? in

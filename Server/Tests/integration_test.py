@@ -386,7 +386,25 @@ admin.send("LIST", "/Drop Box")
 entries, _ = admin.collect(410, 411)
 check([e[0] for e in entries] == ["/Drop Box/secret.txt"], "admin sees drop box contents")
 guest.send("GET", "/Drop Box/secret.txt", 0)
-check(guest.expect(516) is not None, "guest can't download from drop box")
+existing = guest.recv()
+guest.send("GET", "/Drop Box/nothing.txt", 0)
+check(existing is not None and existing[0] == 520 and guest.recv() == existing,
+      "guest gets the same 520 for a file in a drop box whether it exists or not")
+admin.send("FOLDER", "/Drop Box/inner")
+admin.send("LIST", "/Drop Box")
+admin.collect(410, 411)
+guest.send("LIST", "/Drop Box/inner")
+inner = guest.collect(410, 411)
+guest.send("LIST", "/Drop Box/nothing")
+nothing = guest.collect(410, 411)
+check(all(done is not None and entries == [] and int(done[1]) > 0 for entries, done in (inner, nothing)),
+      "guest gets the same empty listing for a folder in a drop box whether it exists or not")
+sizes = {}
+for conn in (guest, admin):
+    conn.send("LIST", "/")
+    entries, _ = conn.collect(410, 411)
+    sizes[conn] = next((e[2] for e in entries if e[0] == "/Drop Box"), None)
+check(sizes[guest] == "0" and sizes[admin] == "2", "the number of items in a drop box is only shown to those who may look into it")
 
 print("Search / move / comment / type / delete")
 guest.send("SEARCH", "SMALL")
@@ -541,6 +559,43 @@ mod.send("DELETEGROUP", "parked")
 check(mod.expect(516) is not None, "without elevate-privileges, deleting a group whose members would gain privileges gives 516")
 admin.send("EDITUSER", "alice", sha1("pw"), "friends", *([0] * 23))
 mod.close()
+admin.drain()
+
+print("Drop box, other accounts")
+readonly_privileges = [1, 0, 0, 0, 1] + [0] * 18       # get-user-info and download
+admin.send("CREATEUSER", "reader", "", "", *readonly_privileges)
+reader = Conn("reader", nick="Reader")
+reader.drain()
+reader.send("FOLDER", "/Drop Box/inner/x")
+existing = reader.recv()
+reader.send("FOLDER", "/Drop Box/nothing/x")
+check(existing is not None and existing[0] == 516 and reader.recv() == existing,
+      "FOLDER gives an account without upload rights the same 516 whatever exists in a drop box")
+reader.close()
+editor_privileges = [0] * 23
+editor_privileges[8] = editor_privileges[9] = 1         # alter-files and delete-files, but not view-dropboxes
+admin.send("CREATEUSER", "editor", "", "", *editor_privileges)
+editor = Conn("editor", nick="Editor")
+editor.drain()
+replies = []
+for command in (("MOVE", "/Drop Box/secret.txt", "/Uploads/out.txt"), ("MOVE", "/Drop Box/nothing.txt", "/Uploads/out.txt"),
+                ("MOVE", "/Uploads/big.bin", "/Drop Box/in.bin"), ("DELETE", "/Drop Box/secret.txt"),
+                ("DELETE", "/Drop Box/nothing.txt"), ("COMMENT", "/Drop Box/secret.txt", "seen"),
+                ("STAT", "/Drop Box/secret.txt"), ("TYPE", "/Drop Box/inner", 1)):
+    editor.send(*command)
+    reply = editor.recv()
+    replies.append(reply[0] if reply else None)
+check(replies == [520] * 8, f"MOVE, DELETE, COMMENT, STAT and TYPE give 520 for anything inside a drop box (got {replies})")
+editor.send("TYPE", "/Drop Box", 1)
+check(editor.expect(516) is not None, "TYPE on the drop box itself gives 516 without view-dropboxes")
+editor.send("STAT", "/Drop Box")
+st = editor.expect(402)
+check(st is not None and st[1] == "3" and st[2] == "0", "the drop box is still a drop box and shows as holding nothing")
+admin.send("LIST", "/Drop Box")
+entries, _ = admin.collect(410, 411)
+check(sorted(e[0] for e in entries) == ["/Drop Box/inner", "/Drop Box/secret.txt"], "nothing in the drop box was moved or deleted")
+editor.close()
+admin.drain(); guest.drain()
 
 print("Kick / ban")
 admin.drain(); guest.drain(); alice.drain()

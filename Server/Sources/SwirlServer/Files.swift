@@ -128,9 +128,14 @@ final class FileStore {
         return (0..<n).map { "/" + parts[0...$0].joined(separator: "/") }
     }
 
+    /// The outermost drop box that `path` lies inside (or is, when `includingSelf`).
+    func dropBox(containing path: String, includingSelf: Bool) -> String? {
+        ancestors(of: path, includingSelf: includingSelf).first { folderType(of: url(for: $0)) == .dropBox }
+    }
+
     /// True if `path` lies inside (or is, when `includingSelf`) a drop box.
     func isInDropBox(_ path: String, includingSelf: Bool) -> Bool {
-        ancestors(of: path, includingSelf: includingSelf).contains { folderType(of: url(for: $0)) == .dropBox }
+        dropBox(containing: path, includingSelf: includingSelf) != nil
     }
 
     /// RFC 2 §4.1: "upload" covers uploads and drop box folders (and their
@@ -209,24 +214,29 @@ final class FileStore {
         }
     }
 
-    func entry(path: String, url: URL) -> FileEntry? {
+    /// `viewDropBoxes` is false for a client that may not look into drop boxes;
+    /// a drop box then counts as holding nothing.
+    func entry(path: String, url: URL, viewDropBoxes: Bool) -> FileEntry? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         let modified = attrs[.modificationDate] as? Date ?? Date(timeIntervalSince1970: 0)
         let created = attrs[.creationDate] as? Date ?? modified
         let isDir = (attrs[.type] as? FileAttributeType) == .typeDirectory
         if isDir {
-            return FileEntry(path: path, type: folderType(of: url), size: Int64(visibleChildren(of: url).count),
-                             created: created, modified: modified)
+            let type = folderType(of: url)
+            let count = type == .dropBox && !viewDropBoxes ? 0 : visibleChildren(of: url).count
+            return FileEntry(path: path, type: type, size: Int64(count), created: created, modified: modified)
         }
         // Follow symlinks for size so linked files show their real size.
         let size = (try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path))?[.size] as? NSNumber
         return FileEntry(path: path, type: .file, size: size?.int64Value ?? 0, created: created, modified: modified)
     }
 
-    func list(path: String) -> [FileEntry] {
+    func list(path: String, viewDropBoxes: Bool) -> [FileEntry] {
         let dirURL = url(for: path)
         return visibleChildren(of: dirURL)
-            .compactMap { entry(path: FileStore.join(path, $0), url: dirURL.appendingPathComponent($0)) }
+            .compactMap {
+                entry(path: FileStore.join(path, $0), url: dirURL.appendingPathComponent($0), viewDropBoxes: viewDropBoxes)
+            }
             // RFC 2 §7.4.4 says "sorted by filename, descending"; clients sort
             // for themselves, so we send a stable alphabetical order.
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
@@ -242,7 +252,7 @@ final class FileStore {
                 let childURL = dirURL.appendingPathComponent(name)
                 let (_, isDir) = exists(childURL)
                 if name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil,
-                   let e = entry(path: path, url: childURL) {
+                   let e = entry(path: path, url: childURL, viewDropBoxes: includeDropBoxes) {
                     results.append(e)
                     if results.count >= limit { break }
                 }
@@ -264,6 +274,12 @@ final class FileStore {
         guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                                      options: [.skipsHiddenFiles]) else { return (0, 0) }
         for case let url as URL in e {
+            // What is in a drop box isn't counted, as in the original server:
+            // the totals go to everyone, even before login.
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true, folderType(of: url) == .dropBox {
+                e.skipDescendants()
+                continue
+            }
             guard let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true else { continue }
             count += 1
             size += Int64(v.fileSize ?? 0)

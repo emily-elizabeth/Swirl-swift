@@ -36,6 +36,8 @@ final class Transfer {
     /// send or take data. Nil while it is the server's turn: reading or
     /// writing the file, or pausing to keep to a speed limit.
     var waitingSince: NIODeadline?
+    /// Whether the file was inside a drop box when the transfer was requested.
+    var inDropBox = false
 
     init(kind: Kind, client: Client, path: String, url: URL, finalURL: URL?, size: Int64, offset: Int64, speedLimit: Int,
          state: State = .queued, claims: Set<String> = []) {

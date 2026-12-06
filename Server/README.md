@@ -98,7 +98,11 @@ somewhere else (launchd needs full paths and doesn't expand `~`).
 - `download-limit` / `upload-limit` cap how many transfers one client may have
   queued or running (523 beyond that); 0 means unlimited. Speeds are bytes/second.
 - Drop box contents are invisible without "view drop boxes": listings come back
-  empty, and search skips them.
+  empty, the box shows as holding 0 items, search skips them, the file totals
+  in 200 Server Information leave them out, and `GET`, `STAT`, `MOVE`,
+  `DELETE`, `COMMENT` and `TYPE` answer 520 for a path inside one, whether it
+  exists or not. Someone who may upload into a drop box can still learn from
+  the replies to `PUT` and `FOLDER` whether a name is taken there.
 - `cipher-name` in 308 Client Information reports the TLS version, because
   NIOSSL doesn't expose the negotiated cipher; `cipher-bits` is 0.
 - Folder downloads (`GET` on a folder) return 520. Wired clients walk folders
