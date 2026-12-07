@@ -1,6 +1,10 @@
 #!/bin/sh
 # Builds Swirl in release mode and wraps it in Swirl.app, next to this package.
 # Usage: Scripts/make-app.sh   (run from the Client folder)
+#
+# To sign and notarize it for other Macs:
+#   SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+#   NOTARY_PROFILE=swirl-notary Scripts/make-app.sh
 set -e
 
 cd "$(dirname "$0")/.."
@@ -58,7 +62,40 @@ else
     echo "No icon: $ICONS or iconutil is missing" >&2
 fi
 
-# Ad-hoc signature so Gatekeeper lets it run locally on Apple silicon.
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# Signing. With SIGN_IDENTITY set to a Developer ID Application certificate
+# in your keychain, the app is signed for handing out: with the hardened
+# runtime and a secure timestamp, which notarization requires. Without it, an
+# ad-hoc signature, which is enough to run it on this Mac.
+if [ -n "$SIGN_IDENTITY" ]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+    codesign --verify --strict --verbose=2 "$APP"
+else
+    codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+fi
+
+# Notarization, with NOTARY_PROFILE set to the name of credentials saved once
+# with `xcrun notarytool store-credentials`. Submits the app, waits for Apple,
+# staples the ticket to it, and leaves Swirl.zip with the stapled app inside.
+if [ -n "$NOTARY_PROFILE" ]; then
+    if [ -z "$SIGN_IDENTITY" ]; then
+        echo "Notarizing needs SIGN_IDENTITY as well" >&2
+        exit 1
+    fi
+    ZIP="Swirl.zip"
+    rm -f "$ZIP"
+    ditto -c -k --keepParent "$APP" "$ZIP"
+    # notarytool can finish without an error when Apple rejects the app, so
+    # the status is checked here.
+    RESULT=$(xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1) || true
+    echo "$RESULT"
+    if ! echo "$RESULT" | grep -q "status: Accepted"; then
+        echo "Not notarized. For Apple's reasons: xcrun notarytool log <id> --keychain-profile \"$NOTARY_PROFILE\"" >&2
+        exit 1
+    fi
+    xcrun stapler staple "$APP"
+    rm -f "$ZIP"
+    ditto -c -k --keepParent "$APP" "$ZIP"
+    echo "Notarized $(pwd)/$ZIP"
+fi
 
 echo "Built $(pwd)/$APP"
