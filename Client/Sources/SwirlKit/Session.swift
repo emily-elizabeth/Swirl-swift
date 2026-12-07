@@ -90,12 +90,18 @@ public final class WiredSession {
 
     private struct TransferRuntime {
         var partialURL: URL?
+        /// Keeps a download's local files to itself for as long as this is around.
+        var names: DownloadNames.Claim?
+        /// The transfer's place among the GETs and PUTs sent, once its own
+        /// is out. Until then no answer from the server can be meant for it.
+        var asked: Int?
         var connection: DataConnection?
         var handle: FileHandle?
         var startDate = Date()
         var progress: ProgressAccumulator?
     }
     private var runtime: [UUID: TransferRuntime] = [:]
+    private var transfersAsked = 0
     private var changeScheduled = false
 
     // MARK: Keepalive and reconnecting
@@ -822,9 +828,13 @@ public final class WiredSession {
         let error = ConnectionError(text)
         switch command?.name {
         case "GET", "PUT":
+            // Only a transfer that is still waiting for its answer: one that
+            // has its 400 can't be the one refused, and the same file may be
+            // on its way a second time.
             if let key = command?.key,
-               let i = transfers.firstIndex(where: { $0.remotePath == key && ($0.state == .preparing || $0.state == .connecting) }) {
+               let i = waitingTransferIndex(key, kind: command?.name == "GET" ? .download : .upload, queued: false) {
                 transfers[i].state = .failed(text)
+                runtime[transfers[i].id] = nil
                 return
             }
         case "STAT":
@@ -1154,14 +1164,24 @@ public final class WiredSession {
         let base = folder.appendingPathComponent(name)
         var destination = base
         var partial = base.appendingPathExtensionRaw(Wired.partialSuffix)
-        if !FileManager.default.fileExists(atPath: partial.path) {
-            destination = Self.uniqueURL(base)
+        // A partial file that is lying there is picked up to be resumed,
+        // unless a download under way is writing it. Otherwise the download
+        // gets a name that neither exists nor is spoken for.
+        var hold = FileManager.default.fileExists(atPath: partial.path)
+            ? DownloadNames.shared.claim([destination, partial]) : nil
+        var n = 1
+        while hold == nil {
+            destination = n == 1 ? base : Self.numbered(base, n)
             partial = destination.appendingPathExtensionRaw(Wired.partialSuffix)
+            if !FileManager.default.fileExists(atPath: destination.path) {
+                hold = DownloadNames.shared.claim([destination, partial])
+            }
+            n += 1
         }
 
         let item = TransferItem(id: UUID(), kind: .download, remotePath: path, localURL: destination, size: size)
         transfers.append(item)
-        runtime[item.id] = TransferRuntime(partialURL: partial)
+        runtime[item.id] = TransferRuntime(partialURL: partial, names: hold)
         changed()
 
         let partialSize = Wired.fileSize(partial)
@@ -1191,8 +1211,14 @@ public final class WiredSession {
         guard let i = transfers.firstIndex(where: { $0.id == id }), transfers[i].state == .preparing else { return }
         transfers[i].offset = offset
         transfers[i].transferred = offset
+        markAsked(id)
         send("GET", [transfers[i].remotePath, String(offset)], key: transfers[i].remotePath)
         changed()
+    }
+
+    private func markAsked(_ id: UUID) {
+        transfersAsked += 1
+        runtime[id]?.asked = transfersAsked
     }
 
     /// Uploads a file or a whole folder into the remote folder `directory`.
@@ -1217,6 +1243,7 @@ public final class WiredSession {
             let checksum = Wired.checksum(of: local)
             self.queue.async {
                 guard let i = self.transfers.firstIndex(where: { $0.id == item.id }), self.transfers[i].state == .preparing else { return }
+                self.markAsked(item.id)
                 self.send("PUT", [remote, String(item.size), checksum], key: remote)
             }
         }
@@ -1243,14 +1270,20 @@ public final class WiredSession {
         changed()
     }
 
-    private func waitingTransferIndex(_ path: String) -> Int? {
-        transfers.firstIndex { t in
-            guard t.remotePath == path else { return false }
-            switch t.state {
-            case .preparing, .queued: return true
+    /// The transfer of `path` an answer from the server is for: of those
+    /// whose GET or PUT is out and has no 400 yet, the one that asked first.
+    /// The server names only the path, and answers in the order it was asked.
+    private func waitingTransferIndex(_ path: String, kind: TransferItem.Kind? = nil, queued: Bool = true) -> Int? {
+        func asked(_ i: Int) -> Int? { runtime[transfers[i].id]?.asked }
+        return transfers.indices.filter { i in
+            guard transfers[i].remotePath == path, asked(i) != nil else { return false }
+            if let kind, transfers[i].kind != kind { return false }
+            switch transfers[i].state {
+            case .preparing: return true
+            case .queued: return queued
             default: return false
             }
-        }
+        }.min { (asked($0) ?? 0) < (asked($1) ?? 0) }
     }
 
     private func transferQueued(_ m: WiredMessage) {
@@ -1303,6 +1336,7 @@ public final class WiredSession {
             }
         } catch {
             transfers[i].state = .failed(error.localizedDescription)
+            runtime[item.id] = nil
             return
         }
 
@@ -1359,18 +1393,60 @@ public final class WiredSession {
         changed()
     }
 
-    static func uniqueURL(_ url: URL) -> URL {
-        guard FileManager.default.fileExists(atPath: url.path) else { return url }
-        let dir = url.deletingLastPathComponent()
+    /// "name 2.ext", "name 3.ext" … next to `url`.
+    static func numbered(_ url: URL, _ n: Int) -> URL {
         let ext = url.pathExtension
         let stem = url.deletingPathExtension().lastPathComponent
+        return url.deletingLastPathComponent().appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
+    }
+
+    static func uniqueURL(_ url: URL) -> URL {
+        guard FileManager.default.fileExists(atPath: url.path) else { return url }
         var n = 2
         while true {
-            let name = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
-            let candidate = dir.appendingPathComponent(name)
+            let candidate = numbered(url, n)
             if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
             n += 1
         }
+    }
+}
+
+/// The local files that downloads under way are going to write, for every
+/// session in the process: each window has its own session, and they share
+/// the downloads folder. A download that hasn't started has written nothing
+/// yet, so these names can't be found by looking at the disk.
+final class DownloadNames {
+    static let shared = DownloadNames()
+    private init() {}
+
+    /// Gives its names back when the last reference to it goes.
+    final class Claim {
+        fileprivate let keys: [String]
+        fileprivate init(keys: [String]) { self.keys = keys }
+        deinit { DownloadNames.shared.release(keys) }
+    }
+
+    private let lock = NSLock()
+    private var taken: Set<String> = []
+
+    /// Two spellings that can name one file on a volume that ignores case and
+    /// Unicode normalization (the macOS default) share a key.
+    private static func key(_ url: URL) -> String {
+        url.standardizedFileURL.path.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
+    }
+
+    /// Takes all of `urls`, or none and returns nil if one of them is taken.
+    func claim(_ urls: [URL]) -> Claim? {
+        let keys = urls.map(Self.key)
+        lock.lock(); defer { lock.unlock() }
+        guard taken.isDisjoint(with: keys) else { return nil }
+        taken.formUnion(keys)
+        return Claim(keys: keys)
+    }
+
+    private func release(_ keys: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        taken.subtract(keys)
     }
 }
 
