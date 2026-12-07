@@ -553,6 +553,28 @@ g = admin.expect(601)
 check(g is not None and g[0] == "friends" and len(g) == 24, "READGROUP returns group")
 admin.send("DELETEUSER", "nobody")
 check(admin.expect(513) is not None, "DELETEUSER unknown gives 513")
+replies = []
+for name in ("#hash", " spaced", "spaced "):
+    admin.send("CREATEUSER", name, "", "")
+    reply = admin.recv(2)
+    replies.append(reply[0] if reply else None)
+check(replies == [503] * 3, f"account names that wouldn't survive a reload give 503 (got {replies})")
+admin.send("CREATEUSER", "leaver", "", "", 1, 0, 1)
+leaver = Conn("leaver", nick="Leaver")
+leaver.drain(); admin.drain()
+admin.send("DELETEUSER", "leaver")
+left = leaver.expect(602)
+leaver.sock.settimeout(5)
+try:
+    closed = leaver.sock.recv(100) == b""
+except socket.timeout:
+    closed = False
+except (ssl.SSLError, OSError):
+    closed = True
+check(left is not None and set(left) == {"0"} and closed,
+      "whoever is logged in with a deleted account loses its privileges and is disconnected")
+leaver.close()
+admin.drain(); guest.drain()
 
 print("Elevation")
 mod_privileges = [0] * 23

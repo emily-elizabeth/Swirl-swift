@@ -13,7 +13,10 @@ RFC 2 ("Wired Protocol 1.1"), so classic Wired 1.x clients can connect to it.
   first run, and TLS 1.0 / AES-SHA suites stay enabled so 2004-era clients work
 - Bonjour advertising as `_wired._tcp` on macOS
 - Accounts use the same `users` / `groups` text format as the original `wired`
-  server, so you can carry existing account files over
+  server, so you can carry existing account files over. One thing is not
+  carried over in effect: the folder that wired 1.3 can confine an account or
+  a group to. Swirl keeps that field in the files but doesn't apply it, so
+  such accounts see all files. The log names them at every start.
 
 ## Build and run
 

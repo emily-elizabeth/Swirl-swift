@@ -46,6 +46,7 @@ public final class WiredServer {
 
         accounts = AccountStore(usersURL: paths.users, groupsURL: paths.groups)
         try accounts.load()
+        accounts.confinementNotes.forEach(Log.info)
 
         files = FileStore(root: paths.resolve(config.filesDirectory), showDotFiles: config.showDotFiles)
         news = NewsStore(url: paths.news, limit: config.newsLimit)

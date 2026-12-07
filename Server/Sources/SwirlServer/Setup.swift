@@ -48,6 +48,8 @@ public enum ServerSetup {
         var adminPassword: String?
         if !fm.fileExists(atPath: paths.users.path) {
             let accounts = AccountStore(usersURL: paths.users, groupsURL: paths.groups)
+            // A groups file that is there stays as it is.
+            try accounts.load()
             let password = randomPassword()
             var adminPrivileges = Privileges.all
             adminPrivileges[.cannotBeKicked] = 1
@@ -55,8 +57,9 @@ public enum ServerSetup {
                                                 group: "", privileges: adminPrivileges))
             try accounts.createUser(UserAccount(name: "guest", password: "", group: "", privileges: .guestDefault))
             adminPassword = password
-        } else if !fm.fileExists(atPath: paths.groups.path) {
-            _ = fm.createFile(atPath: paths.groups.path, contents: Data())
+        }
+        if !fm.fileExists(atPath: paths.groups.path) {
+            _ = fm.createFile(atPath: paths.groups.path, contents: Data(), attributes: [.posixPermissions: 0o600])
         }
 
         let filesURL = paths.resolve(config.filesDirectory)

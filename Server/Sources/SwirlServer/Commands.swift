@@ -643,8 +643,16 @@ extension WiredServer {
 
     private func deleteUser(_ cmd: Command, _ c: Client) throws {
         try require(c, .deleteAccounts)
-        try accounts.deleteUser(cmd[0])
-        Log.info("\(c.nick) deleted user account \"\(cmd[0])\"")
+        let name = cmd[0]
+        try accounts.deleteUser(name)
+        Log.info("\(c.nick) deleted user account \"\(name)\"")
+        // Whoever is logged in with the account loses it there and then.
+        for client in loggedInClients where client.account?.name == name {
+            client.account = nil
+            client.privileges = .none
+            client.send(.privilegesSpecification, client.privileges.fields)
+            closeAfterFlush(client.channel)
+        }
     }
 
     private func deleteGroup(_ cmd: Command, _ c: Client) throws {
