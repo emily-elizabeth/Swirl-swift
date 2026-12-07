@@ -258,6 +258,13 @@ admin.drain(); guest.drain()
 admin.send("PRIVCHAT")
 chat = admin.expect(330)[0]
 check(int(chat) > 1, f"PRIVCHAT creates chat {chat}")
+others = []
+for _ in range(24):
+    admin.send("PRIVCHAT")
+    others.append(admin.expect(330)[0])
+check(all(1 < int(c) <= 2**31 - 1 for c in others + [chat]), "chat ids stay in the range a signed 32-bit client can read")
+for c in others:
+    admin.send("LEAVE", c)
 guest.send("SAY", chat, "sneaky")
 check(guest.expect(516) is not None, "non-member can't SAY into private chat")
 guest.send("JOIN", chat)

@@ -274,8 +274,10 @@ extension WiredServer {
 
     private func privchat(_ c: Client) {
         // RFC 2 §2.1: private chat ids are random, so they can't be guessed.
+        // Not above Int32.max, like the original server's: the classic Mac
+        // client reads ids as signed numbers and can't address a higher one.
         var chatID: UInt32
-        repeat { chatID = UInt32.random(in: 2...UInt32.max) } while chats[chatID] != nil
+        repeat { chatID = UInt32.random(in: 2...UInt32(Int32.max)) } while chats[chatID] != nil
         let chat = Chat(id: chatID)
         chat.members.append(c)
         chats[chatID] = chat
