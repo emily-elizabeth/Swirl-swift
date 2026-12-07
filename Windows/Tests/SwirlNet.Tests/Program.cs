@@ -125,6 +125,7 @@ namespace Swirl.Tests
             {
                 Run("Address parsing", AddressParsing);
                 Run("News order", NewsOrder);
+                Run("Item paths", ItemPaths);
                 Run("Login", Login);
                 Run("Chat", Chat);
                 Run("Private chat", PrivateChat);
@@ -185,6 +186,22 @@ namespace Swirl.Tests
             Check(order(new List<NewsPost> { post(5, "c"), post(5, "b"), post(5, "a") }) == "abc", "posts in one second are taken as newest first");
             Check(order(new List<NewsPost> { post(null, "b"), post(1, "a") }) == "ab", "a reply with a missing date is taken as newest first");
             Check(order(new List<NewsPost>()) == "", "an empty reply stays empty");
+        }
+
+        static void ItemPaths()
+        {
+            Check(WiredPath.IsItemPath("/a/b.txt"), "an ordinary path is an item path");
+            Check(!WiredPath.IsItemPath("/"), "the root is not an item path");
+            Check(!WiredPath.IsItemPath("/a/../b"), "a path with .. is refused");
+            Check(!WiredPath.IsItemPath("/a/."), "a path with . is refused");
+            Check(!WiredPath.IsItemPath("/a/.. "), "a name of dots and spaces is refused");
+            Check(!WiredPath.IsItemPath("/a/b\0c"), "a path with a NUL is refused");
+            Check(WiredPath.IsItemPath("/a/..b"), "a name that only starts with dots is fine");
+            Check(WiredPath.IsItemPath("/a/b."), "and so is one that ends with a dot");
+            Check(!WiredPath.IsItemPath(""), "an empty path is refused");
+            Check(!WiredPath.IsItemPath("//"), "a path of slashes only is refused");
+            Check(!WiredPath.IsItemPath("/a/..."), "a name of three dots is refused");
+            Check(!WiredPath.IsItemPath("/a/ "), "a name of one space is refused");
         }
 
         static void Login()

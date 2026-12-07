@@ -138,8 +138,10 @@ namespace Swirl.Core
 
         public string Name => WiredPath.Name(Path);
 
+        /// <summary>Null when the path isn't one a file or folder can have (see <see cref="WiredPath.IsItemPath"/>).</summary>
         internal static FileItem From(WiredMessage m)
         {
+            if (!WiredPath.IsItemPath(m[0])) return null;
             var kind = m.Int(1);
             return new FileItem
             {

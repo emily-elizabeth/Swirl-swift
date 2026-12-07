@@ -87,6 +87,18 @@ namespace Swirl.Core
         private readonly Dictionary<string, List<FileItem>> pendingListings = new Dictionary<string, List<FileItem>>();
         private readonly Dictionary<string, List<Action<DirectoryListing>>> listCallbacks = new Dictionary<string, List<Action<DirectoryListing>>>();
         private List<FileItem> pendingSearch = new List<FileItem>();
+        /// <summary>
+        /// SEARCH commands that haven't been answered, by a 421 or an error.
+        /// Only the last one's results are shown.
+        /// </summary>
+        private int searchesUnderWay;
+        /// <summary>NEWS commands whose list hasn't ended (321).</summary>
+        private int newsListsUnderWay;
+        /// <summary>
+        /// News posted (322) in that time. A list replaces <see cref="News"/>,
+        /// and may or may not have them.
+        /// </summary>
+        private List<NewsPost> newsPostedMeanwhile = new List<NewsPost>();
         private readonly Dictionary<string, List<Action<RemoteFileInfo, string>>> statCallbacks = new Dictionary<string, List<Action<RemoteFileInfo, string>>>();
         private readonly Dictionary<uint, List<Action<UserInfo>>> infoCallbacks = new Dictionary<uint, List<Action<UserInfo>>>();
         private readonly Dictionary<string, List<Action<AccountSpec, string>>> accountCallbacks = new Dictionary<string, List<Action<AccountSpec, string>>>();
@@ -94,17 +106,51 @@ namespace Swirl.Core
         private List<string> pendingGroupAccounts = new List<string>();
         private readonly Queue<uint?> privateChatInvites = new Queue<uint?>();
         private readonly HashSet<string> quietFolders = new HashSet<string>();
-        private string lastCommand, lastKey;
+        /// <summary>A command that was sent and whose outcome isn't known yet.</summary>
+        private sealed class SentCommand
+        {
+            public string Name;
+            public string Key;
+            public DateTime Sent = DateTime.UtcNow;
+        }
+        /// <summary>
+        /// Wired errors don't say which command they answer, so the commands still
+        /// open are kept here, oldest first, and an error goes to the first one
+        /// that can produce it (see <see cref="TakeCommand"/>).
+        /// </summary>
+        private readonly List<SentCommand> unanswered = new List<SentCommand>();
 
         private sealed class Runtime
         {
             public string PartialPath;
+            /// <summary>
+            /// The local files a download keeps to itself, as <see cref="DownloadNames.Claim"/>
+            /// gave them. They are given back where the runtime is dropped.
+            /// </summary>
+            public string[] Names;
+            /// <summary>
+            /// The transfer's place among the GETs and PUTs sent, once its own
+            /// is out. Until then (0) no answer from the server can be meant for it.
+            /// </summary>
+            public int Asked;
             public DataConnection Connection;
             public DateTime Start = DateTime.UtcNow;
             public long Pending;
             public int Scheduled;
         }
         private readonly Dictionary<Guid, Runtime> runtime = new Dictionary<Guid, Runtime>();
+        private int transfersAsked;
+
+        /// <summary>Forgets a transfer's runtime state and gives its local names back.</summary>
+        private Runtime DropRuntime(Guid id)
+        {
+            Runtime rt;
+            if (!runtime.TryGetValue(id, out rt)) return null;
+            runtime.Remove(id);
+            DownloadNames.Release(rt.Names);
+            rt.Names = null;
+            return rt;
+        }
 
         // MARK: Keepalive and reconnecting
 
@@ -153,6 +199,9 @@ namespace Swirl.Core
         public void Connect(string address, string login, string password, Action<bool, string> completion)
         {
             Disconnect();
+            // Also when there was nothing to disconnect: threads can be opened
+            // and listings asked for while disconnected.
+            ResetState();
             var parsed = ParseAddress(address);
             Host = parsed.Item1;
             Port = parsed.Item2;
@@ -169,6 +218,7 @@ namespace Swirl.Core
         {
             // A non-null loginCompletion marks "logging in" for the handlers below.
             loginCompletion = completion ?? ((ok, error) => { });
+            passedOverDuringLogin = null;
             StatusChanged?.Invoke();
 
             var conn = new ControlConnection();
@@ -177,7 +227,16 @@ namespace Swirl.Core
             conn.Closed += e => post(() => { if (conn == connection) ConnectionClosed(e); });
             System.Threading.Tasks.Task.Delay(LoginTimeout).ContinueWith(_ => post(() =>
             {
-                if (conn == connection && loginCompletion != null) FailLogin(Host + ":" + Port + " didn't answer.");
+                if (conn != connection || loginCompletion == null) return;
+                if (passedOverDuringLogin != null)
+                {
+                    // Something answered, but not the way a Wired server does. Trying again won't change that.
+                    FailLogin(Host + ":" + Port + " didn't complete the login. It answered: " + passedOverDuringLogin + ".", permanent: true);
+                }
+                else
+                {
+                    FailLogin(Host + ":" + Port + " didn't answer.");
+                }
             }));
             conn.ConnectAsync(Host, Port).ContinueWith(t => post(() =>
             {
@@ -349,8 +408,7 @@ namespace Swirl.Core
         {
             if (Status != ConnectionStatus.Connected || connection == null) return;
             awaitingPong = true;
-            // Sent directly so it doesn't disturb which command errors are matched to.
-            connection.Send("PING");
+            Send("PING", "");
             ScheduleKeepalive(PongTimeout, PongMissed);
         }
 
@@ -375,7 +433,12 @@ namespace Swirl.Core
 
         private void ResetState(bool keepPublicChat = false)
         {
-            foreach (var pair in runtime) pair.Value.Connection?.Cancel();
+            foreach (var pair in runtime)
+            {
+                pair.Value.Connection?.Cancel();
+                DownloadNames.Release(pair.Value.Names);
+                pair.Value.Names = null;
+            }
             runtime.Clear();
             foreach (var t in Transfers.Where(t => t.IsActive))
             {
@@ -396,26 +459,165 @@ namespace Swirl.Core
                 Listings.Clear();
             }
             Invitations.Clear();
+            if (keepPublicChat)
+            {
+                // The messages stay to be read, but the ids they were kept under
+                // will belong to other users. Counting down from the top gives
+                // ids no server hands out, so nothing can be sent to them.
+                for (int i = 0; i < Conversations.Count; i++) Conversations[i].UserId = uint.MaxValue - (uint)i;
+            }
+            else
+            {
+                Conversations.Clear();
+                News = new List<NewsPost>();
+                UserAccounts = new List<string>();
+                GroupAccounts = new List<string>();
+                ServerInfo = null;
+                Banner = null;
+                Privileges = new Privileges();
+            }
             pendingUserLists.Clear();
+            pendingNews = null;
             pendingListings.Clear();
+            pendingSearch = new List<FileItem>();
+            pendingUserAccounts = new List<string>();
+            pendingGroupAccounts = new List<string>();
+            quietFolders.Clear();
             listCallbacks.Clear();
+            var stats = statCallbacks.Values.SelectMany(callbacks => callbacks).ToList();
             statCallbacks.Clear();
             infoCallbacks.Clear();
+            var accounts = accountCallbacks.Values.SelectMany(callbacks => callbacks).ToList();
             accountCallbacks.Clear();
             privateChatInvites.Clear();
             SearchResults = null;
             Searching = false;
-            lastCommand = lastKey = null;
+            searchesUnderWay = 0;
+            newsListsUnderWay = 0;
+            newsPostedMeanwhile = new List<NewsPost>();
+            unanswered.Clear();
             if (!keepPublicChat) MyId = 0;
             RoomsChanged?.Invoke();
             TransfersChanged?.Invoke();
+            ConversationsChanged?.Invoke();
+            SearchChanged?.Invoke();
+            if (!keepPublicChat)
+            {
+                NewsChanged?.Invoke();
+                AccountsChanged?.Invoke();
+            }
+            // Whoever waits for an answer is told that none will come. Last, so
+            // that what they do in turn finds the state reset.
+            foreach (var callback in stats) callback(null, "Disconnected");
+            foreach (var callback in accounts) callback(null, "Disconnected");
         }
 
         private void Send(string name, string key, params string[] fields)
         {
-            lastCommand = name;
-            lastKey = key ?? "";
+            DropUnansweredCommands();
+            unanswered.Add(new SentCommand { Name = name, Key = key ?? "" });
             connection?.Send(name, fields);
+            // A command that succeeds without a reply is followed by a PING. The
+            // 202 for it comes after any error the command caused, so it tells
+            // when the command is settled.
+            if (name != "PING" && !AnsweredCommands.Contains(name)) Send("PING", "");
+        }
+
+        // MARK: Matching replies to commands
+
+        /// <summary>
+        /// Commands a server answers with a message of their own when they
+        /// succeed. The others succeed silently; <see cref="Send"/> puts a PING behind them.
+        /// </summary>
+        private static readonly HashSet<string> AnsweredCommands = new HashSet<string>
+        {
+            "GET", "PUT", "STAT", "LIST", "SEARCH", "INFO", "WHO", "NEWS", "PRIVCHAT",
+            "READUSER", "READGROUP", "USERS", "GROUPS", "PING",
+        };
+
+        /// <summary>
+        /// The errors each command can come back with, from RFC 2 §6.2 and from
+        /// what servers do in practice. 500 to 503 can follow any command.
+        /// </summary>
+        private static readonly Dictionary<string, int[]> PossibleErrors = new Dictionary<string, int[]>
+        {
+            { "SAY", new[] { 516 } }, { "ME", new[] { 516 } }, { "TOPIC", new[] { 516 } }, { "BROADCAST", new[] { 516 } },
+            { "MSG", new[] { 512 } }, { "WHO", new[] { 516 } }, { "INVITE", new[] { 512, 516 } }, { "JOIN", new[] { 516 } },
+            { "INFO", new[] { 512, 516 } }, { "KICK", new[] { 512, 515, 516 } }, { "BAN", new[] { 512, 515, 516 } },
+            { "POST", new[] { 516 } }, { "CLEARNEWS", new[] { 516 } },
+            { "LIST", new[] { 520 } }, { "STAT", new[] { 520 } }, { "SEARCH", new[] { 520 } },
+            { "GET", new[] { 516, 520, 523 } }, { "PUT", new[] { 516, 520, 521, 522, 523 } },
+            { "FOLDER", new[] { 516, 520, 521 } }, { "DELETE", new[] { 516, 520 } }, { "MOVE", new[] { 516, 520, 521 } },
+            { "COMMENT", new[] { 516, 520, 521 } }, { "TYPE", new[] { 516, 520 } },
+            { "USERS", new[] { 516 } }, { "GROUPS", new[] { 516 } },
+            { "READUSER", new[] { 513, 516 } }, { "READGROUP", new[] { 513, 516 } },
+            { "CREATEUSER", new[] { 513, 514, 516 } }, { "CREATEGROUP", new[] { 514, 516 } },
+            { "EDITUSER", new[] { 513, 516 } }, { "EDITGROUP", new[] { 513, 516 } },
+            { "DELETEUSER", new[] { 513, 516 } }, { "DELETEGROUP", new[] { 513, 516 } },
+        };
+
+        private static bool CanFail(string name, int code)
+        {
+            if (name == "PING") return false;
+            if (code >= 500 && code <= 503) return true;
+            int[] codes;
+            return PossibleErrors.TryGetValue(name, out codes) && Array.IndexOf(codes, code) >= 0;
+        }
+
+        /// <summary>
+        /// How long a command stays open without an answer. One that a server
+        /// never answers would otherwise collect every later error it could
+        /// have caused.
+        /// </summary>
+        private static readonly TimeSpan AnswerLifetime = TimeSpan.FromSeconds(30);
+
+        private void DropUnansweredCommands()
+        {
+            var cutoff = DateTime.UtcNow - AnswerLifetime;
+            if (unanswered.Count == 0 || unanswered[0].Sent >= cutoff) return;
+            foreach (var old in unanswered)
+            {
+                if (old.Sent < cutoff && old.Name == "FOLDER") quietFolders.Remove(old.Key);
+            }
+            unanswered.RemoveAll(sent => sent.Sent < cutoff);
+        }
+
+        /// <summary>
+        /// Notes that the answer to a command arrived: to the oldest open one with
+        /// one of these names and, if <paramref name="key"/> isn't null, this key.
+        /// </summary>
+        private void NoteAnswer(string key, params string[] names)
+        {
+            int index = unanswered.FindIndex(sent => Array.IndexOf(names, sent.Name) >= 0 && (key == null || sent.Key == key));
+            if (index >= 0) Settle(index);
+        }
+
+        /// <summary>The command an error with this code belongs to: the oldest open one that can produce it.</summary>
+        private SentCommand TakeCommand(int code)
+        {
+            DropUnansweredCommands();
+            int index = unanswered.FindIndex(sent => CanFail(sent.Name, code));
+            if (index < 0) return null;
+            var taken = unanswered[index];
+            Settle(index);
+            return taken;
+        }
+
+        /// <summary>
+        /// Closes the command at <paramref name="index"/>, and with it the commands
+        /// before it that succeed silently: a server that answers in order, as the
+        /// original does, would have sent an error for one of those first. Commands
+        /// with a reply of their own stay open until it comes.
+        /// </summary>
+        private void Settle(int index)
+        {
+            var earlier = unanswered.GetRange(0, index);
+            foreach (var passed in earlier)
+            {
+                if (passed.Name == "FOLDER") quietFolders.Remove(passed.Key);
+            }
+            unanswered.RemoveRange(0, index + 1);
+            unanswered.InsertRange(0, earlier.Where(sent => AnsweredCommands.Contains(sent.Name)).ToList());
         }
 
         private void Notify(SessionNotification n) => Notification?.Invoke(n);
@@ -437,6 +639,23 @@ namespace Swirl.Core
 
         private void Handle(WiredMessage m)
         {
+            switch (m.Code)
+            {
+                case 202: NoteAnswer(null, "PING"); break;
+                case 308: NoteAnswer(null, "INFO"); break;
+                case 311: NoteAnswer(m[0], "WHO"); break;
+                case 321: NoteAnswer(null, "NEWS"); break;
+                case 330: NoteAnswer(null, "PRIVCHAT"); break;
+                case 400:
+                case 401: NoteAnswer(m[0], "GET", "PUT"); break;
+                case 402: NoteAnswer(m[0], "STAT"); break;
+                case 411: NoteAnswer(m[0], "LIST"); break;
+                case 421: NoteAnswer(null, "SEARCH"); break;
+                case 600: NoteAnswer(m[0], "READUSER"); break;
+                case 601: NoteAnswer(m[0], "READGROUP"); break;
+                case 611: NoteAnswer(null, "USERS"); break;
+                case 621: NoteAnswer(null, "GROUPS"); break;
+            }
             switch (m.Code)
             {
                 case 200: OnServerInformation(m); break;
@@ -465,15 +684,8 @@ namespace Swirl.Core
                     if (pendingNews == null) pendingNews = new List<NewsPost>();
                     pendingNews.Add(new NewsPost { Nick = m[0], Date = m.Date(1), Text = m[2] });
                     break;
-                case 321:
-                    News = Chronological(pendingNews ?? new List<NewsPost>());
-                    pendingNews = null;
-                    NewsChanged?.Invoke();
-                    break;
-                case 322:
-                    News.Insert(0, new NewsPost { Nick = m[0], Date = m.Date(1), Text = m[2] });
-                    NewsChanged?.Invoke();
-                    break;
+                case 321: OnNewsDone(); break;
+                case 322: OnNewsPosted(new NewsPost { Nick = m[0], Date = m.Date(1), Text = m[2] }); break;
                 case 330: OnPrivateChatCreated(m); break;
                 case 331: OnInvited(m); break;
                 case 332: AddLine(m.Id(0), ChatLineKind.Event, NickOf(m.Id(1)) + " declined the invitation.", "", 0); break;
@@ -487,6 +699,7 @@ namespace Swirl.Core
                 case 410:
                     {
                         var item = FileItem.From(m);
+                        if (item == null) break;
                         var parent = WiredPath.Parent(item.Path);
                         List<FileItem> list;
                         if (!pendingListings.TryGetValue(parent, out list)) pendingListings[parent] = list = new List<FileItem>();
@@ -494,13 +707,13 @@ namespace Swirl.Core
                         break;
                     }
                 case 411: OnListingDone(m); break;
-                case 420: pendingSearch.Add(FileItem.From(m)); break;
-                case 421:
-                    SearchResults = pendingSearch;
-                    pendingSearch = new List<FileItem>();
-                    Searching = false;
-                    SearchChanged?.Invoke();
-                    break;
+                case 420:
+                    {
+                        var item = FileItem.From(m);
+                        if (item != null) pendingSearch.Add(item);
+                        break;
+                    }
+                case 421: OnSearchDone(false); break;
                 case 600: OnAccount(m, false); break;
                 case 601: OnAccount(m, true); break;
                 case 602:
@@ -535,8 +748,15 @@ namespace Swirl.Core
             if (loginCompletion != null && connection != null)
             {
                 connection.Send("NICK", string.IsNullOrEmpty(Nick) ? Login : Nick);
-                connection.Send("ICON", Icon.ToString(), Image != null ? Convert.ToBase64String(Image) : "");
-                connection.Send("STATUS", StatusText);
+                if (ServerSupportsWired11)
+                {
+                    connection.Send("ICON", Icon.ToString(), Image != null ? Convert.ToBase64String(Image) : "");
+                    connection.Send("STATUS", StatusText);
+                }
+                else
+                {
+                    connection.Send("ICON", Icon.ToString());
+                }
                 connection.Send("CLIENT", ClientVersion);
                 connection.Send("USER", Login);
                 connection.Send("PASS", string.IsNullOrEmpty(password) ? "" : Wired.Sha1Hex(password));
@@ -544,9 +764,49 @@ namespace Swirl.Core
             StatusChanged?.Invoke();
         }
 
+        /// <summary>
+        /// The text of the last error that was passed over during this login
+        /// (see <see cref="OnError"/>), for the message if the login never completes.
+        /// </summary>
+        private string passedOverDuringLogin;
+
+        /// <summary>
+        /// Whether the server speaks Wired 1.1. STATUS and BANNER came with it
+        /// (RFC 2 §1.4), and a 1.0 server answers them with 501. So did the image
+        /// in ICON (§6.2.19); the original 1.0 server reads a command in one
+        /// piece of at most 8 KB, which an image would run over.
+        /// A server that names no version is taken to be current.
+        /// </summary>
+        internal bool ServerSupportsWired11
+        {
+            get
+            {
+                var version = (ServerInfo?.ProtocolVersion ?? "").Trim();
+                var parts = version.Split('.');
+                int major = LeadingNumber(parts[0]);
+                if (major < 0) return true;
+                int minor = parts.Length > 1 ? Math.Max(0, LeadingNumber(parts[1])) : 0;
+                return major > 1 || (major == 1 && minor >= 1);
+            }
+        }
+
+        /// <summary>The number a text starts with, or -1 if it starts with none.</summary>
+        private static int LeadingNumber(string text)
+        {
+            int number = 0, digits = 0;
+            while (digits < text.Length && digits < 6 && text[digits] >= '0' && text[digits] <= '9')
+            {
+                number = number * 10 + (text[digits] - '0');
+                digits++;
+            }
+            return digits == 0 ? -1 : number;
+        }
+
         private void OnLoginSucceeded(WiredMessage m)
         {
             MyId = m.Id(0);
+            // Nothing asked for before this login can still be answered.
+            unanswered.Clear();
             bool wasReconnecting = IsReconnecting;
             Status = ConnectionStatus.Connected;
             ReconnectAttempt = 0;
@@ -558,8 +818,21 @@ namespace Swirl.Core
             loginCompletion = null;
             connection?.Send("WHO", "1");
             connection?.Send("PRIVILEGES");
+            // Nothing asked for before this login is still to be answered,
+            // whether it went out on the old connection or on none.
+            searchesUnderWay = 0;
+            pendingSearch = new List<FileItem>();
+            if (Searching)
+            {
+                Searching = false;
+                SearchChanged?.Invoke();
+            }
+            pendingNews = null;
+            newsPostedMeanwhile = new List<NewsPost>();
+            newsListsUnderWay = 1;
             connection?.Send("NEWS");
-            connection?.Send("BANNER");
+            if (ServerSupportsWired11) connection?.Send("BANNER");
+            else Banner = null;     // not the one of the server this window showed before
             StatusChanged?.Invoke();
             completion?.Invoke(true, null);
         }
@@ -578,6 +851,43 @@ namespace Swirl.Core
             // False when a date is missing, too.
             if (!(first < last)) oldestFirst.Reverse();
             return oldestFirst;
+        }
+
+        private void OnNewsPosted(NewsPost post)
+        {
+            News.Add(post);
+            if (newsListsUnderWay > 0) newsPostedMeanwhile.Add(post);
+            NewsChanged?.Invoke();
+        }
+
+        private void OnNewsDone()
+        {
+            var posts = Chronological(pendingNews ?? new List<NewsPost>());
+            foreach (var post in newsPostedMeanwhile)
+            {
+                if (!posts.Any(p => p.Nick == post.Nick && p.Date == post.Date && p.Text == post.Text)) posts.Add(post);
+            }
+            News = posts;
+            pendingNews = null;
+            newsListsUnderWay = Math.Max(0, newsListsUnderWay - 1);
+            if (newsListsUnderWay == 0) newsPostedMeanwhile = new List<NewsPost>();
+            NewsChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// A 421, or an error, ends one search. Results are shown for the last
+        /// one sent only, and only if the search wasn't cleared since.
+        /// </summary>
+        private void OnSearchDone(bool failed)
+        {
+            searchesUnderWay = Math.Max(0, searchesUnderWay - 1);
+            if (searchesUnderWay == 0 && Searching)
+            {
+                if (!failed) SearchResults = pendingSearch;
+                Searching = false;
+            }
+            pendingSearch = new List<FileItem>();
+            SearchChanged?.Invoke();
         }
 
         private string NickOf(uint id)
@@ -782,7 +1092,7 @@ namespace Swirl.Core
             if (me != null) room.Users.Add(me);
             Rooms[roomId] = room;
             uint? invite = privateChatInvites.Count > 0 ? privateChatInvites.Dequeue() : null;
-            if (invite.HasValue) connection?.Send("INVITE", invite.Value.ToString(), roomId.ToString());
+            if (invite.HasValue) Send("INVITE", NickOf(invite.Value), invite.Value.ToString(), roomId.ToString());
             RoomsChanged?.Invoke();
         }
 
@@ -849,23 +1159,29 @@ namespace Swirl.Core
             {
                 if (m.Code == 510) FailLogin("Login failed. Check the login and password.", permanent: true);
                 else if (m.Code == 511) FailLogin("You are banned from this server.", permanent: true);
+                // "Not recognized", "not implemented", "syntax error": the server
+                // didn't take one of the commands of the login sequence. That
+                // doesn't decide the login; a 201 or 510 for PASS does. If
+                // neither comes, the login times out with this text.
+                else if (m.Code == 501 || m.Code == 502 || m.Code == 503) passedOverDuringLogin = text;
                 else FailLogin("The server refused the login: " + text + ".", permanent: true);
                 return;
             }
-            string command = lastCommand, key = lastKey ?? "";
-            lastCommand = lastKey = null;
+            var failed = TakeCommand(m.Code);
+            string command = failed?.Name, key = failed?.Key ?? "";
             switch (command)
             {
                 case "GET":
                 case "PUT":
                     {
-                        var t = Transfers.FirstOrDefault(x => x.RemotePath == key &&
-                            (x.State == TransferState.Preparing || x.State == TransferState.Connecting));
+                        // Only a transfer that is still waiting for its answer: one
+                        // that has its 400 can't be the one refused.
+                        var t = WaitingTransfer(key, command == "GET" ? TransferKind.Download : TransferKind.Upload, queued: false);
                         if (t != null)
                         {
                             t.State = TransferState.Failed;
                             t.Error = text;
-                            runtime.Remove(t.Id);
+                            DropRuntime(t.Id);
                             TransferChanged?.Invoke(t);
                             return;
                         }
@@ -903,6 +1219,29 @@ namespace Swirl.Core
                         ListingChanged?.Invoke(key);
                         break;
                     }
+                case "INFO":
+                    {
+                        // The key is the user's id. The message names the user.
+                        uint userId;
+                        if (uint.TryParse(key, out userId))
+                        {
+                            infoCallbacks.Remove(userId);
+                            key = NickOf(userId);
+                        }
+                        break;
+                    }
+                case "SEARCH":
+                    OnSearchDone(true);
+                    break;
+                case "NEWS":
+                    // No list will come for this one.
+                    newsListsUnderWay = Math.Max(0, newsListsUnderWay - 1);
+                    if (newsListsUnderWay == 0) newsPostedMeanwhile = new List<NewsPost>();
+                    break;
+                case "CLEARNEWS":
+                    // The list was emptied here when the command went out.
+                    ReloadNews();
+                    break;
                 case "FOLDER":
                     if (quietFolders.Remove(key)) return;
                     break;
@@ -923,7 +1262,9 @@ namespace Swirl.Core
                 { "EDITUSER", "Edit account" }, { "EDITGROUP", "Edit group" }, { "DELETEUSER", "Delete account" },
                 { "DELETEGROUP", "Delete group" }, { "READUSER", "Read account" }, { "READGROUP", "Read group" },
                 { "USERS", "List accounts" }, { "GROUPS", "List groups" }, { "SEARCH", "Search" },
-                { "INVITE", "Invite" }, { "JOIN", "Join" },
+                { "INVITE", "Invite" }, { "JOIN", "Join" }, { "DECLINE", "Decline" }, { "LEAVE", "Leave" },
+                { "SAY", "Chat" }, { "ME", "Chat" }, { "WHO", "User list" }, { "NEWS", "News" }, { "PRIVCHAT", "Private chat" },
+                { "NICK", "Nick" }, { "STATUS", "Status" }, { "ICON", "Icon" },
             };
             string label;
             if (!labels.TryGetValue(name, out label)) label = name;
@@ -1018,7 +1359,7 @@ namespace Swirl.Core
             Invitations.RemoveAll(i => i.Chat == invitation.Chat);
             Rooms[invitation.Chat] = new ChatRoom(invitation.Chat);
             Send("JOIN", "", invitation.Chat.ToString());
-            Send("WHO", "", invitation.Chat.ToString());
+            Send("WHO", invitation.Chat.ToString(), invitation.Chat.ToString());
             RoomsChanged?.Invoke();
         }
 
@@ -1047,13 +1388,13 @@ namespace Swirl.Core
         public void SetStatus(string text)
         {
             StatusText = text ?? "";
-            if (Status == ConnectionStatus.Connected) Send("STATUS", "", StatusText);
+            if (Status == ConnectionStatus.Connected && ServerSupportsWired11) Send("STATUS", "", StatusText);
         }
 
         public void SetImage(byte[] png)
         {
             Image = png;
-            if (Status == ConnectionStatus.Connected) Send("ICON", "", Icon.ToString(), png != null ? Convert.ToBase64String(png) : "");
+            if (Status == ConnectionStatus.Connected && ServerSupportsWired11) Send("ICON", "", Icon.ToString(), png != null ? Convert.ToBase64String(png) : "");
         }
 
         // MARK: Users
@@ -1063,7 +1404,7 @@ namespace Swirl.Core
             List<Action<UserInfo>> list;
             if (!infoCallbacks.TryGetValue(userId, out list)) infoCallbacks[userId] = list = new List<Action<UserInfo>>();
             list.Add(completion);
-            Send("INFO", NickOf(userId), userId.ToString());
+            Send("INFO", userId.ToString(), userId.ToString());
         }
 
         public void Kick(uint userId, string reason) => Send("KICK", NickOf(userId), userId.ToString(), reason ?? "");
@@ -1096,7 +1437,9 @@ namespace Swirl.Core
 
         public void ReloadNews()
         {
-            pendingNews = null;
+            // A list that is arriving is left to arrive.
+            if (newsListsUnderWay == 0) pendingNews = null;
+            newsListsUnderWay++;
             Send("NEWS", "");
         }
 
@@ -1123,7 +1466,8 @@ namespace Swirl.Core
                 if (!listCallbacks.TryGetValue(path, out list)) listCallbacks[path] = list = new List<Action<DirectoryListing>>();
                 list.Add(completion);
             }
-            pendingListings[path] = new List<FileItem>();
+            // What has arrived for an earlier LIST of this path stays: its 411
+            // is still to come, and answers everyone who is waiting.
             DirectoryListing listing;
             if (Listings.TryGetValue(path, out listing)) listing.Loading = true;
             else Listings[path] = new DirectoryListing();
@@ -1147,8 +1491,10 @@ namespace Swirl.Core
                 ClearSearch();
                 return;
             }
+            SearchResults = null;
             pendingSearch = new List<FileItem>();
             Searching = true;
+            searchesUnderWay++;
             Send("SEARCH", "", query);
             SearchChanged?.Invoke();
         }
@@ -1252,7 +1598,17 @@ namespace Swirl.Core
 
         private void DownloadFolder(string path, string local)
         {
-            Directory.CreateDirectory(local);
+            try
+            {
+                Directory.CreateDirectory(local);
+            }
+            catch (Exception e)
+            {
+                // A chain of folders nested without end stops here too, once
+                // the local path is too long.
+                Notify(new SessionNotification { Kind = NotificationKind.Error, Text = DescribeCommand("GET", path) + ": " + e.Message });
+                return;
+            }
             List(path, listing => { foreach (var item in listing.Items) Download(item, local); });
         }
 
@@ -1262,15 +1618,20 @@ namespace Swirl.Core
             var basePath = Path.Combine(folder, SafeName(WiredPath.Name(path)));
             var destination = basePath;
             var partial = basePath + Wired.PartialSuffix;
-            if (!File.Exists(partial))
+            // A partial file that is lying there is picked up to be resumed,
+            // unless a download under way is writing it. Otherwise the download
+            // gets a name that neither exists nor is spoken for.
+            string[] names = File.Exists(partial) ? DownloadNames.Claim(destination, partial) : null;
+            for (int n = 1; names == null; n++)
             {
-                destination = UniquePath(basePath);
+                destination = n == 1 ? basePath : Numbered(basePath, n);
                 partial = destination + Wired.PartialSuffix;
+                if (!File.Exists(destination) && !Directory.Exists(destination)) names = DownloadNames.Claim(destination, partial);
             }
 
             var item = new TransferItem { Kind = TransferKind.Download, RemotePath = path, LocalPath = destination, Size = size };
             Transfers.Add(item);
-            runtime[item.Id] = new Runtime { PartialPath = partial };
+            runtime[item.Id] = new Runtime { PartialPath = partial, Names = names };
             TransfersChanged?.Invoke();
 
             long partialSize = Wired.FileSize(partial);
@@ -1296,8 +1657,15 @@ namespace Swirl.Core
             if (item.State != TransferState.Preparing) return;
             item.Offset = offset;
             item.Transferred = offset;
+            MarkAsked(item);
             Send("GET", item.RemotePath, item.RemotePath, offset.ToString());
             TransferChanged?.Invoke(item);
+        }
+
+        private void MarkAsked(TransferItem item)
+        {
+            Runtime rt;
+            if (runtime.TryGetValue(item.Id, out rt)) rt.Asked = ++transfersAsked;
         }
 
         /// <summary>Uploads a file or a whole folder into the remote folder <paramref name="directory"/>.</summary>
@@ -1329,6 +1697,7 @@ namespace Swirl.Core
                 post(() =>
                 {
                     if (item.State != TransferState.Preparing) return;
+                    MarkAsked(item);
                     Send("PUT", remote, remote, item.Size.ToString(), checksum);
                 });
             });
@@ -1338,12 +1707,7 @@ namespace Swirl.Core
         {
             if (!item.IsActive) return;
             item.State = TransferState.Cancelled;
-            Runtime rt;
-            if (runtime.TryGetValue(item.Id, out rt))
-            {
-                runtime.Remove(item.Id);
-                rt.Connection?.Cancel();
-            }
+            DropRuntime(item.Id)?.Connection?.Cancel();
             TransferChanged?.Invoke(item);
         }
 
@@ -1360,10 +1724,29 @@ namespace Swirl.Core
             TransfersChanged?.Invoke();
         }
 
-        private TransferItem WaitingTransfer(string path)
+        /// <summary>
+        /// The transfer of <paramref name="path"/> an answer from the server is
+        /// for: of those whose GET or PUT is out and has no 400 yet, the one
+        /// that asked first. The server names only the path, and answers in
+        /// the order it was asked.
+        /// </summary>
+        private TransferItem WaitingTransfer(string path, TransferKind? kind = null, bool queued = true)
         {
-            return Transfers.FirstOrDefault(t => t.RemotePath == path &&
-                (t.State == TransferState.Preparing || t.State == TransferState.Queued));
+            TransferItem first = null;
+            int firstAsked = 0;
+            foreach (var t in Transfers)
+            {
+                if (t.RemotePath != path || (kind.HasValue && t.Kind != kind.Value)) continue;
+                if (t.State != TransferState.Preparing && !(queued && t.State == TransferState.Queued)) continue;
+                Runtime rt;
+                if (!runtime.TryGetValue(t.Id, out rt) || rt.Asked == 0) continue;
+                if (first == null || rt.Asked < firstAsked)
+                {
+                    first = t;
+                    firstAsked = rt.Asked;
+                }
+            }
+            return first;
         }
 
         private void OnTransferQueued(WiredMessage m)
@@ -1381,12 +1764,37 @@ namespace Swirl.Core
             if (t == null) return;
             long offset = m.Long(1);
             var key = m[2];
+            Runtime rt;
+            if (!runtime.TryGetValue(t.Id, out rt)) runtime[t.Id] = rt = new Runtime();
+            // The server picks the offset, but only within what is known to be
+            // good: for a download, the part of the partial file that was asked
+            // to be kept; for an upload, the file itself.
+            long limit = t.Kind == TransferKind.Download
+                ? Math.Min(t.Offset, rt.PartialPath != null ? Wired.FileSize(rt.PartialPath) : 0)
+                : t.Size;
+            if (offset < 0 || offset > limit)
+            {
+                t.State = TransferState.Failed;
+                t.Error = "The server wants to continue at byte " + offset + ", which can't be right.";
+                DropRuntime(t.Id);
+                TransferChanged?.Invoke(t);
+                return;
+            }
+            // The server's transfer port, at the address the control connection
+            // reached the server by.
+            var address = this.connection?.RemoteAddress;
+            if (address == null || Port >= ushort.MaxValue)
+            {
+                t.State = TransferState.Failed;
+                t.Error = "There is no transfer port to connect to.";
+                DropRuntime(t.Id);
+                TransferChanged?.Invoke(t);
+                return;
+            }
             t.State = TransferState.Connecting;
             t.Offset = offset;
             t.Transferred = offset;
 
-            Runtime rt;
-            if (!runtime.TryGetValue(t.Id, out rt)) runtime[t.Id] = rt = new Runtime();
             var connection = new DataConnection();
             rt.Connection = connection;
             rt.Start = DateTime.UtcNow;
@@ -1400,9 +1808,11 @@ namespace Swirl.Core
                     System.Threading.Tasks.Task.Delay(200).ContinueWith(_ => post(() => FlushProgress(t, rt)));
             };
 
+            // Not as a subtraction first: a download's size comes from the server's listing.
+            long remaining = t.Size > offset ? t.Size - offset : 0;
             var task = t.Kind == TransferKind.Download
-                ? connection.DownloadAsync(Host, Port + 1, key, rt.PartialPath, offset, Math.Max(0, t.Size - offset), progress)
-                : connection.UploadAsync(Host, Port + 1, key, t.LocalPath, offset, Math.Max(0, t.Size - offset), progress);
+                ? connection.DownloadAsync(address, Host, Port + 1, key, rt.PartialPath, offset, remaining, progress)
+                : connection.UploadAsync(address, Host, Port + 1, key, t.LocalPath, offset, remaining, progress);
             task.ContinueWith(done => post(() =>
             {
                 FlushProgress(t, rt);
@@ -1426,7 +1836,7 @@ namespace Swirl.Core
         {
             Runtime current;
             if (!runtime.TryGetValue(t.Id, out current) || current != rt) return; // cancelled meanwhile
-            runtime.Remove(t.Id);
+            DropRuntime(t.Id);
             if (!t.IsActive) return;
             if (error != null)
             {
@@ -1458,16 +1868,66 @@ namespace Swirl.Core
             TransferChanged?.Invoke(t);
         }
 
+        /// <summary>"name 2.ext", "name 3.ext" … next to <paramref name="path"/>.</summary>
+        private static string Numbered(string path, int n)
+        {
+            var dir = Path.GetDirectoryName(path) ?? "";
+            return Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + " " + n + Path.GetExtension(path));
+        }
+
         public static string UniquePath(string path)
         {
             if (!File.Exists(path) && !Directory.Exists(path)) return path;
-            var dir = Path.GetDirectoryName(path) ?? "";
-            var ext = Path.GetExtension(path);
-            var stem = Path.GetFileNameWithoutExtension(path);
             for (int n = 2; ; n++)
             {
-                var candidate = Path.Combine(dir, stem + " " + n + ext);
+                var candidate = Numbered(path, n);
                 if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The local files that downloads under way are going to write, for every
+    /// session in the process: each window has its own session, and they share
+    /// the downloads folder. A download that hasn't started has written nothing
+    /// yet, so these names can't be found by looking at the disk.
+    /// </summary>
+    internal static class DownloadNames
+    {
+        private static readonly HashSet<string> taken = new HashSet<string>();
+
+        /// <summary>Two spellings that name one file on a volume that ignores case share a key.</summary>
+        private static string Key(string path)
+        {
+            try { path = Path.GetFullPath(path); }
+            catch (Exception) { }   // a path the system won't take is its own key
+            return path.ToUpperInvariant();
+        }
+
+        /// <summary>
+        /// Takes all of <paramref name="paths"/> and returns what to give back to
+        /// <see cref="Release"/>, or takes none and returns null if one of them is taken.
+        /// </summary>
+        public static string[] Claim(params string[] paths)
+        {
+            var keys = paths.Select(path => Key(path)).ToArray();
+            lock (taken)
+            {
+                foreach (var key in keys)
+                {
+                    if (taken.Contains(key)) return null;
+                }
+                foreach (var key in keys) taken.Add(key);
+            }
+            return keys;
+        }
+
+        public static void Release(string[] keys)
+        {
+            if (keys == null) return;
+            lock (taken)
+            {
+                foreach (var key in keys) taken.Remove(key);
             }
         }
     }

@@ -160,17 +160,39 @@ namespace Swirl.Core
             return string.IsNullOrEmpty(dir) || dir == "/" ? "/" + name : dir + "/" + name;
         }
 
+        public static string[] Components(string path)
+        {
+            return path.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+        }
+
         public static string Parent(string path)
         {
-            var parts = path.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            var parts = Components(path);
             if (parts.Length <= 1) return "/";
             return "/" + string.Join("/", parts, 0, parts.Length - 1);
         }
 
         public static string Name(string path)
         {
-            var parts = path.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            var parts = Components(path);
             return parts.Length == 0 ? "/" : parts[parts.Length - 1];
+        }
+
+        /// <summary>
+        /// Whether a path sent by a server can name a file or folder: it has
+        /// at least one component, it contains no NUL, and no component is
+        /// "." or "..". Names from listings end up in local paths when
+        /// downloading, so anything else is refused. Windows drops dots and
+        /// spaces from the end of a name, so a component of nothing but dots
+        /// and spaces would not name what it says and is refused as well.
+        /// </summary>
+        public static bool IsItemPath(string path)
+        {
+            var parts = Components(path);
+            if (parts.Length == 0 || path.IndexOf('\0') >= 0) return false;
+            foreach (var part in parts)
+                if (part.TrimEnd('.', ' ').Length == 0) return false;
+            return true;
         }
     }
 }

@@ -513,14 +513,31 @@ namespace Swirl.Windows
             conversations.BeginUpdate();
             conversations.Items.Clear();
             foreach (var c in Session.Conversations) conversations.Items.Add(c);
+            bool selectionLost = false;
             if (SelectedUser.HasValue)
             {
                 var c = Session.Conversations.FirstOrDefault(x => x.UserId == SelectedUser.Value);
-                if (c != null) conversations.SelectedItem = c;
+                if (c != null)
+                {
+                    conversations.SelectedItem = c;
+                }
+                else
+                {
+                    // The thread is gone, or a reconnect gave it another id:
+                    // the id that was selected may belong to someone else next.
+                    SelectedUser = null;
+                    Session.ActiveConversation = null;
+                    selectionLost = true;
+                }
             }
             conversations.EndUpdate();
             syncing = false;
             conversations.Invalidate();
+            if (selectionLost)
+            {
+                RenderThread();
+                UpdateOnline();
+            }
         }
 
         private void OnConversationChanged(uint userId)
