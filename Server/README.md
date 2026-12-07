@@ -115,6 +115,12 @@ somewhere else (launchd needs full paths and doesn't expand `~`).
   link that leads nowhere shows up as a file that can't be downloaded.
 - Folder downloads (`GET` on a folder) return 520. Wired clients walk folders
   themselves and request each file.
+- `LISTRECURSIVE`, which the original server's clients send for folder
+  transfers, is answered although RFC 2 doesn't have it: the reply is that of
+  `LIST` with everything below the folder, down to 20 levels as on the
+  original.
+- A folder created in an uploads folder or a drop box gets that type too, as
+  on the original server.
 
 ## Tests
 

@@ -12,8 +12,8 @@ extension WiredServer {
     private static let knownCommands: Set<String> = [
         "BAN", "BANNER", "BROADCAST", "CLEARNEWS", "CLIENT", "COMMENT", "CREATEUSER", "CREATEGROUP",
         "DECLINE", "DELETE", "DELETEUSER", "DELETEGROUP", "EDITUSER", "EDITGROUP", "FOLDER", "GET",
-        "GROUPS", "HELLO", "ICON", "INFO", "INVITE", "JOIN", "KICK", "LEAVE", "LIST", "ME", "MOVE",
-        "MSG", "NEWS", "NICK", "PASS", "PING", "POST", "PRIVCHAT", "PRIVILEGES", "PUT", "READUSER",
+        "GROUPS", "HELLO", "ICON", "INFO", "INVITE", "JOIN", "KICK", "LEAVE", "LIST", "LISTRECURSIVE",
+        "ME", "MOVE", "MSG", "NEWS", "NICK", "PASS", "PING", "POST", "PRIVCHAT", "PRIVILEGES", "PUT", "READUSER",
         "READGROUP", "SAY", "SEARCH", "STAT", "STATUS", "TOPIC", "TRANSFER", "TYPE", "USER", "USERS", "WHO",
     ]
 
@@ -82,7 +82,8 @@ extension WiredServer {
         case "CLEARNEWS": try require(c, .clearNews); news.clear()
 
         // Files
-        case "LIST": try list(cmd, c)
+        case "LIST": try list(cmd, c, recursive: false)
+        case "LISTRECURSIVE": try list(cmd, c, recursive: true)
         case "STAT": try stat(cmd, c)
         case "SEARCH": search(cmd, c)
         case "FOLDER": try folder(cmd, c)
@@ -371,7 +372,11 @@ extension WiredServer {
 
     // MARK: Files
 
-    private func list(_ cmd: Command, _ c: Client) throws {
+    /// LIST, and LISTRECURSIVE, which is not in RFC 2. The original server has
+    /// it since 1.3, and its clients send it for folder transfers whatever
+    /// version the server announces. Its reply is that of LIST, with
+    /// everything below the folder in it.
+    private func list(_ cmd: Command, _ c: Client, recursive: Bool) throws {
         let (path, url) = try files.resolve(cmd[0])
         let files = self.files
         let privileges = c.privileges
@@ -382,7 +387,9 @@ extension WiredServer {
             // free space is that of the box, which is there in either case.
             let box = viewDropBoxes ? nil : files.dropBox(containing: path, includingSelf: true)
             guard box != nil || files.exists(url).isDirectory else { throw WiredError(.fileNotFound) }
-            let entries = box == nil ? files.list(path: path, viewDropBoxes: viewDropBoxes) : []
+            let entries = box != nil ? []
+                : recursive ? files.listRecursive(path: path, includeDropBoxes: viewDropBoxes)
+                : files.list(path: path, viewDropBoxes: viewDropBoxes)
             let free = files.canUpload(into: path, privileges: privileges)
                 ? files.freeSpace(at: box.map(files.url(for:)) ?? url) : 0
             return (entries, free)
@@ -443,6 +450,14 @@ extension WiredServer {
         guard files.exists(files.url(for: parent)).isDirectory else { throw WiredError(.fileNotFound) }
         guard !files.exists(url).exists else { throw WiredError(.fileExists) }
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        // A folder made in an uploads folder or a drop box is one too. The
+        // original server does this, and goes by a folder's own type alone
+        // where this one also looks at the folders above. The folder is
+        // there either way, so not being able to note its type is no error.
+        let type = files.folderType(of: files.url(for: parent))
+        if type != .directory {
+            do { try files.setFolderType(type, of: url) } catch { Log.info("Could not set the type of \(path): \(error)") }
+        }
     }
 
     private func delete(_ cmd: Command, _ c: Client) throws {
@@ -658,7 +673,7 @@ extension WiredServer {
             client.account = nil
             client.privileges = .none
             client.send(.privilegesSpecification, client.privileges.fields)
-            closeAfterFlush(client.channel)
+            drop(client)
         }
     }
 

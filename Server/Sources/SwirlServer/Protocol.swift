@@ -131,14 +131,20 @@ enum WiredDate {
     private static let formatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
-        f.timeZone = TimeZone.current
         return f
     }()
     private static let lock = NSLock()
 
-    static func string(_ date: Date) -> String {
+    /// The offset is always written as "+hh:mm", the way the original server
+    /// writes it. The formatter would write "Z" for UTC, which RFC 2 allows
+    /// but no client has seen from a server, and an offset with seconds for
+    /// dates from before a place had a time zone, which it doesn't allow.
+    static func string(_ date: Date, timeZone: TimeZone = .current) -> String {
         lock.lock(); defer { lock.unlock() }
-        return formatter.string(from: date)
+        formatter.timeZone = timeZone
+        let dateAndTime = formatter.string(from: date).prefix("yyyy-MM-ddTHH:mm:ss".count)
+        let offset = timeZone.secondsFromGMT(for: date)
+        return dateAndTime + String(format: "%@%02d:%02d", offset < 0 ? "-" : "+", abs(offset) / 3600, abs(offset) % 3600 / 60)
     }
 
     static func date(_ string: String) -> Date? {

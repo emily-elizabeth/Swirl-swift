@@ -322,6 +322,30 @@ final class FileStore {
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
+    /// How many levels below a folder a recursive listing goes, as on the
+    /// original server (WD_FILES_MAX_LEVEL).
+    static let maximumListingDepth = 20
+
+    /// Everything below `path`, each folder followed by what is in it. What
+    /// is in a drop box is left out unless `includeDropBoxes`.
+    func listRecursive(path: String, includeDropBoxes: Bool) -> [FileEntry] {
+        var result: [FileEntry] = []
+        /// `above` are the folders on the way down to `dir`, by their real paths.
+        func walk(_ dir: String, level: Int, above: [String]) {
+            for entry in list(path: dir, viewDropBoxes: includeDropBoxes) {
+                result.append(entry)
+                guard entry.type != .file, level < Self.maximumListingDepth,
+                      includeDropBoxes || entry.type != .dropBox else { continue }
+                // A folder that a link leads back up to is not gone into again.
+                let real = url(for: entry.path).resolvingSymlinksInPath().path
+                if above.contains(real) { continue }
+                walk(entry.path, level: level + 1, above: above + [real])
+            }
+        }
+        walk(path, level: 1, above: [url(for: path).resolvingSymlinksInPath().path])
+        return result
+    }
+
     func search(_ query: String, includeDropBoxes: Bool, limit: Int = 1000) -> [FileEntry] {
         var results: [FileEntry] = []
         var stack: [String] = ["/"]
