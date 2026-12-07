@@ -174,6 +174,7 @@ public final class WiredSession {
     private func open(completion: ((Result<Void, Error>) -> Void)?) {
         // A non-nil loginCompletion marks "logging in" for the handlers below.
         loginCompletion = completion ?? { _ in }
+        passedOverDuringLogin = nil
         changed()
 
         let connection = ControlConnection(queue: queue)
@@ -190,7 +191,12 @@ public final class WiredSession {
         let host = self.host, port = self.port
         queue.asyncAfter(deadline: .now() + loginTimeout) { [weak self, weak connection] in
             guard let self, let connection, connection === self.connection, self.loginCompletion != nil else { return }
-            self.failLogin("\(host):\(port) didn't answer.")
+            if let answer = self.passedOverDuringLogin {
+                // Something answered, but not the way a Wired server does. Trying again won't change that.
+                self.failLogin("\(host):\(port) didn't complete the login. It answered: \(answer).", permanent: true)
+            } else {
+                self.failLogin("\(host):\(port) didn't answer.")
+            }
         }
         connection.connect(host: host, port: port) { [weak self, weak connection] result in
             guard let self, let connection, connection === self.connection else { return }
@@ -568,12 +574,37 @@ public final class WiredSession {
         serverInfo = ServerInfo(appVersion: m[0], protocolVersion: m[1], name: m[2], description: m[3],
                                 startTime: m.date(4), filesCount: m.int(5), filesSize: m.int64(6))
         guard loginCompletion != nil, let connection else { return }
-        connection.send("NICK", [identity.nick.isEmpty ? login : identity.nick])
-        connection.send("ICON", [String(identity.icon), identity.image?.base64EncodedString() ?? ""])
-        connection.send("STATUS", [identity.status])
-        connection.send("CLIENT", [Self.clientVersion])
-        connection.send("USER", [login])
-        connection.send("PASS", [password.isEmpty ? "" : Wired.sha1Hex(password)])
+        for (name, fields) in loginCommands() { connection.send(name, fields) }
+    }
+
+    /// The text of the last error that was passed over during this login
+    /// (see `errorReceived`), for the message if the login never completes.
+    private var passedOverDuringLogin: String?
+
+    /// Whether the server speaks Wired 1.1. STATUS and BANNER came with it
+    /// (RFC 2 §1.4), and a 1.0 server answers them with 501. So did the image
+    /// in ICON (§6.2.19); the original 1.0 server reads a command in one
+    /// piece of at most 8 KB, which an image would run over.
+    /// A server that names no version is taken to be current.
+    var serverSupportsWired11: Bool {
+        guard let version = serverInfo?.protocolVersion, !version.isEmpty else { return true }
+        return version.compare("1.1", options: .numeric) != .orderedAscending
+    }
+
+    /// The commands of the login sequence after HELLO (RFC 2 §3.1), for the
+    /// protocol version the server gave in its 200.
+    func loginCommands() -> [(name: String, fields: [String])] {
+        var commands: [(name: String, fields: [String])] = [("NICK", [identity.nick.isEmpty ? login : identity.nick])]
+        if serverSupportsWired11 {
+            commands.append(("ICON", [String(identity.icon), identity.image?.base64EncodedString() ?? ""]))
+            commands.append(("STATUS", [identity.status]))
+        } else {
+            commands.append(("ICON", [String(identity.icon)]))
+        }
+        commands.append(("CLIENT", [Self.clientVersion]))
+        commands.append(("USER", [login]))
+        commands.append(("PASS", [password.isEmpty ? "" : Wired.sha1Hex(password)]))
+        return commands
     }
 
     private func loginSucceeded(_ m: WiredMessage) {
@@ -591,7 +622,11 @@ public final class WiredSession {
         connection?.send("WHO", ["1"])
         connection?.send("PRIVILEGES")
         connection?.send("NEWS")
-        connection?.send("BANNER")
+        if serverSupportsWired11 {
+            connection?.send("BANNER")
+        } else {
+            banner = nil    // not the one of the server this window showed before
+        }
         completion?(.success(()))
     }
 
@@ -774,6 +809,11 @@ public final class WiredSession {
             switch m.code {
             case 510: failLogin("Login failed. Check the login and password.", permanent: true)
             case 511: failLogin("You are banned from this server.", permanent: true)
+            // "Not recognized", "not implemented", "syntax error": the server
+            // didn't take one of the commands of the login sequence. That
+            // doesn't decide the login; a 201 or 510 for PASS does. If
+            // neither comes, the login times out with this text.
+            case 501, 502, 503: passedOverDuringLogin = text
             default: failLogin("The server refused the login: \(text).", permanent: true)
             }
             return
@@ -933,12 +973,12 @@ public final class WiredSession {
 
     public func setStatus(_ text: String) {
         identity.status = text
-        if status == .connected { send("STATUS", [text]) }
+        if status == .connected && serverSupportsWired11 { send("STATUS", [text]) }
     }
 
     public func setImage(_ png: Data?) {
         identity.image = png
-        if status == .connected { send("ICON", [String(identity.icon), png?.base64EncodedString() ?? ""]) }
+        if status == .connected && serverSupportsWired11 { send("ICON", [String(identity.icon), png?.base64EncodedString() ?? ""]) }
     }
 
     // MARK: Users
