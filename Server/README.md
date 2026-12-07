@@ -83,11 +83,19 @@ such an account, because the reply contains its password checksum.
 ## Run it at login (launchd)
 
 Copy the `swirl` binary somewhere permanent, edit the path in
-`Support/com.swirl.server.plist`, then:
+`Support/nf.free.emily-elizabeth.swirl.server.plist`, then:
 
 ```sh
-cp Support/com.swirl.server.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.swirl.server.plist
+cp Support/nf.free.emily-elizabeth.swirl.server.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/nf.free.emily-elizabeth.swirl.server.plist
+```
+
+If you set it up when the file was still called `com.swirl.server.plist`,
+remove that one first, or launchd runs two servers:
+
+```sh
+launchctl unload ~/Library/LaunchAgents/com.swirl.server.plist
+rm ~/Library/LaunchAgents/com.swirl.server.plist
 ```
 
 Logs go to `/tmp/Swirl.log`; change both log paths in the plist to keep them

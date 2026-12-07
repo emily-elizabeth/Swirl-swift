@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.swirl.server</string>
+    <string>nf.free.emily-elizabeth.swirl.server</string>
     <key>ProgramArguments</key>
     <array>
         <!-- Change this to wherever you put the swirl binary. -->
