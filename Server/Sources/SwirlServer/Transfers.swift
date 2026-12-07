@@ -64,6 +64,43 @@ final class Transfer {
 
     var sessionBytes: Int64 { transferred - offset }
 
+    static let maximumChunkSize = 64 * 1024
+
+    /// How much of a file is read and sent, or written, at a time. Under a
+    /// speed limit it is what the limit allows in a second, so that a slow
+    /// transfer trickles instead of moving 64 KiB or more and then nothing
+    /// for as long as that takes to pay off, which looks like a stall.
+    var chunkSize: Int {
+        speedLimit > 0 ? min(Self.maximumChunkSize, speedLimit) : Self.maximumChunkSize
+    }
+
+    /// Set while a job on the thread pool is reading or writing `handle`.
+    private var usingFile = false
+    private var closeFileWhenFree = false
+
+    /// To be called on the event loop before `handle` is given to the thread
+    /// pool. One job at a time: the next is started when the last has come back.
+    func fileJobStarted() {
+        assert(!usingFile)
+        usingFile = true
+    }
+
+    /// To be called on the event loop when the job has come back.
+    func fileJobDone() {
+        usingFile = false
+        if closeFileWhenFree { closeFile() }
+    }
+
+    /// Closes the file, now or when the thread pool has stopped using it:
+    /// a descriptor closed under a read or write may by then belong to
+    /// another file.
+    func closeFile() {
+        guard !usingFile else { closeFileWhenFree = true; return }
+        closeFileWhenFree = false
+        try? handle?.close()
+        handle = nil
+    }
+
     var speed: Int {
         let elapsed = Date().timeIntervalSince(startDate)
         guard state == .running, elapsed > 0.5 else { return 0 }
@@ -91,8 +128,6 @@ final class Transfer {
 }
 
 extension WiredServer {
-    private static let chunkSize = 64 * 1024
-
     func enqueue(_ transfer: Transfer) {
         transfers.append(transfer)
         rescheduleTransfers()
@@ -151,8 +186,7 @@ extension WiredServer {
         transfers.remove(at: index)
         t.finished = true
         t.timeout?.cancel()
-        try? t.handle?.close()
-        t.handle = nil
+        t.closeFile()
         t.channel?.close(promise: nil)
         rescheduleTransfers()
     }
@@ -227,9 +261,12 @@ extension WiredServer {
     private func sendNextChunk(_ t: Transfer) {
         guard !t.finished, let channel = t.channel, channel.isActive, let handle = t.handle else { return }
         t.waitingSince = nil
+        let count = t.chunkSize
+        t.fileJobStarted()
         threadPool.runIfActive(eventLoop: loop) { () throws -> Data in
-            try handle.read(upToCount: WiredServer.chunkSize) ?? Data()
+            try handle.read(upToCount: count) ?? Data()
         }.whenComplete { [weak self] result in
+            t.fileJobDone()
             guard let self, !t.finished else { return }
             switch result {
             case .failure:
@@ -268,9 +305,11 @@ extension WiredServer {
         let count = min(Int64(buffer.readableBytes), remaining)
         let data = Data(buffer.readableBytesView.prefix(Int(count)))
         t.waitingSince = nil
+        t.fileJobStarted()
         threadPool.runIfActive(eventLoop: loop) {
             try handle.write(contentsOf: data)
         }.whenComplete { [weak self] result in
+            t.fileJobDone()
             guard let self, !t.finished else { completion(false); return }
             guard case .success = result else {
                 Log.info("Write failed for upload \(t.path)")
@@ -280,6 +319,7 @@ extension WiredServer {
             }
             t.transferred += count
             if t.transferred >= t.size {
+                // No job is out here, so this closes the file before it renames it.
                 self.finishUpload(t)
                 completion(false)
                 return
@@ -298,8 +338,7 @@ extension WiredServer {
     }
 
     private func finishUpload(_ t: Transfer) {
-        try? t.handle?.close()
-        t.handle = nil
+        t.closeFile()
         if let finalURL = t.finalURL {
             if FileManager.default.fileExists(atPath: finalURL.path) {
                 Log.info("Upload of \(t.path) finished but a file appeared at that path; leaving \(t.url.lastPathComponent)")
@@ -392,6 +431,13 @@ final class TransferHandler: ChannelDuplexHandler {
         while !pending.isEmpty {
             var next = pending.removeFirst()
             combined.writeBuffer(&next)
+        }
+        // Under a speed limit one chunk is written, and paid for with a pause,
+        // at a time. The rest waits here, and nothing more is read from the
+        // socket while it does, so the client is slowed down evenly.
+        if t.speedLimit > 0, let chunk = combined.readSlice(length: min(t.chunkSize, combined.readableBytes)) {
+            if combined.readableBytes > 0 { pending.append(combined) }
+            combined = chunk
         }
         // Strong capture: the pipeline may drop this handler on disconnect while a
         // write is still in flight, and the final disconnect step must still run.
