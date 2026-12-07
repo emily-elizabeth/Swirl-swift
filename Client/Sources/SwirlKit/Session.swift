@@ -70,6 +70,14 @@ public final class WiredSession {
     private var pendingListings: [String: [FileItem]] = [:]
     private var listCallbacks: [String: [(DirectoryListing) -> Void]] = [:]
     private var pendingSearch: [FileItem] = []
+    /// SEARCH commands that haven't been answered, by a 421 or an error.
+    /// Only the last one's results are shown.
+    private var searchesUnderWay = 0
+    /// NEWS commands whose list hasn't ended (321).
+    private var newsListsUnderWay = 0
+    /// News posted (322) in that time. A list replaces `news`, and may or
+    /// may not have them.
+    private var newsPostedMeanwhile: [NewsPost] = []
     private var statCallbacks: [String: [(Result<FileInfo, Error>) -> Void]] = [:]
     private var infoCallbacks: [UInt32: [(UserInfo) -> Void]] = [:]
     private var accountCallbacks: [String: [(Result<AccountSpec, Error>) -> Void]] = [:]
@@ -80,7 +88,7 @@ public final class WiredSession {
     /// A command that was sent and whose outcome isn't known yet.
     private struct SentCommand {
         let name: String
-        let key: String
+        var key: String
         let sent = Date()
     }
     /// Wired errors don't say which command they answer, so the commands still
@@ -251,7 +259,8 @@ public final class WiredSession {
             if rest.hasPrefix(":"), let port = Int(rest.dropFirst()) { return (host, port) }
             return (host, Wired.defaultPort)
         }
-        let parts = text.split(separator: ":")
+        // More than one colon is a bare v6 address, as in "fe80::1".
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
         if parts.count == 2, let port = Int(parts[1]) { return (String(parts[0]), port) }
         return (text, Wired.defaultPort)
     }
@@ -416,14 +425,24 @@ public final class WiredSession {
         pendingGroupAccounts.removeAll()
         quietFolders.removeAll()
         listCallbacks.removeAll()
-        statCallbacks.removeAll()
         infoCallbacks.removeAll()
+        let stats = statCallbacks, accounts = accountCallbacks
+        statCallbacks.removeAll()
         accountCallbacks.removeAll()
         privateChatInvites.removeAll()
         searchResults = nil
         searching = false
         unanswered.removeAll()
+        pendingSearch = []
+        searchesUnderWay = 0
+        newsListsUnderWay = 0
+        newsPostedMeanwhile = []
         myID = 0
+        // Whoever waits for an answer is told that none will come. Last, so
+        // that what they do in turn finds the state reset.
+        let disconnected = ConnectionError("Disconnected")
+        stats.values.joined().forEach { $0(.failure(disconnected)) }
+        accounts.values.joined().forEach { $0(.failure(disconnected)) }
     }
 
     private func send(_ name: String, _ fields: [String] = [], key: String = "") {
@@ -549,8 +568,8 @@ public final class WiredSession {
         case 310: pendingUserLists[m.id(0), default: []].append(User(message: m))
         case 311: userListDone(m)
         case 320: pendingNews = (pendingNews ?? []) + [NewsPost(nick: m[0], date: m.date(1), text: m[2])]
-        case 321: news = Self.chronological(pendingNews ?? []); pendingNews = nil
-        case 322: news.append(NewsPost(nick: m[0], date: m.date(1), text: m[2]))
+        case 321: newsDone()
+        case 322: newsPosted(NewsPost(nick: m[0], date: m.date(1), text: m[2]))
         case 330: privateChatCreated(m)
         case 331: invited(m)
         case 332: addLine(.event, "\(nick(m.id(1))) declined the invitation.", to: m.id(0))
@@ -562,7 +581,7 @@ public final class WiredSession {
         case 410: if let item = FileItem(message: m) { pendingListings[WiredPath.parent(item.path), default: []].append(item) }
         case 411: listingDone(m)
         case 420: if let item = FileItem(message: m) { pendingSearch.append(item) }
-        case 421: searchResults = pendingSearch; pendingSearch = []; searching = false
+        case 421: searchDone()
         case 500...599: errorReceived(m)
         case 600: accountReceived(m, group: false)
         case 601: accountReceived(m, group: true)
@@ -627,6 +646,14 @@ public final class WiredSession {
         loginCompletion = nil
         connection?.send("WHO", ["1"])
         connection?.send("PRIVILEGES")
+        // Nothing asked for before this login is still to be answered,
+        // whether it went out on the old connection or on none.
+        searchesUnderWay = 0
+        searching = false
+        pendingSearch = []
+        pendingNews = nil
+        newsPostedMeanwhile = []
+        newsListsUnderWay = 1
         connection?.send("NEWS")
         if serverSupportsWired11 {
             connection?.send("BANNER")
@@ -796,6 +823,34 @@ public final class WiredSession {
         listCallbacks.removeValue(forKey: path)?.forEach { $0(listing) }
     }
 
+    private func newsPosted(_ post: NewsPost) {
+        news.append(post)
+        if newsListsUnderWay > 0 { newsPostedMeanwhile.append(post) }
+    }
+
+    private func newsDone() {
+        var list = Self.chronological(pendingNews ?? [])
+        for post in newsPostedMeanwhile
+        where !list.contains(where: { $0.nick == post.nick && $0.date == post.date && $0.text == post.text }) {
+            list.append(post)
+        }
+        news = list
+        pendingNews = nil
+        newsListsUnderWay = max(0, newsListsUnderWay - 1)
+        if newsListsUnderWay == 0 { newsPostedMeanwhile = [] }
+    }
+
+    /// A 421, or an error, ends one search. Results are shown for the last
+    /// one sent only, and only if the search wasn't cleared since.
+    private func searchDone(failed: Bool = false) {
+        searchesUnderWay = max(0, searchesUnderWay - 1)
+        if searchesUnderWay == 0, searching {
+            if !failed { searchResults = pendingSearch }
+            searching = false
+        }
+        pendingSearch = []
+    }
+
     private func fileInfoReceived(_ m: WiredMessage) {
         let info = FileInfo(path: m[0], kind: FileKind(rawValue: m.int(1)) ?? .file, size: m.int64(2),
                             created: m.date(3), modified: m.date(4), checksum: m[5], comment: m[6])
@@ -824,7 +879,7 @@ public final class WiredSession {
             }
             return
         }
-        let command = takeCommand(failingWith: m.code)
+        var command = takeCommand(failingWith: m.code)
         let error = ConnectionError(text)
         switch command?.name {
         case "GET", "PUT":
@@ -853,6 +908,21 @@ public final class WiredSession {
                 listings[key, default: DirectoryListing()].loading = false
                 listCallbacks.removeValue(forKey: key)
             }
+        case "INFO":
+            // The key is the user's id. The message names the user.
+            if let id = UInt32(command?.key ?? "") {
+                infoCallbacks[id] = nil
+                command?.key = nick(id)
+            }
+        case "SEARCH":
+            searchDone(failed: true)
+        case "NEWS":
+            // No list will come for this one.
+            newsListsUnderWay = max(0, newsListsUnderWay - 1)
+            if newsListsUnderWay == 0 { newsPostedMeanwhile = [] }
+        case "CLEARNEWS":
+            // The list was emptied here when the command went out.
+            reloadNews()
         case "FOLDER":
             if let key = command?.key, quietFolders.remove(key) != nil { return }
         default:
@@ -995,7 +1065,7 @@ public final class WiredSession {
 
     public func getInfo(_ userID: UInt32, completion: @escaping (UserInfo) -> Void) {
         infoCallbacks[userID, default: []].append(completion)
-        send("INFO", [String(userID)], key: nick(userID))
+        send("INFO", [String(userID)], key: String(userID))
     }
 
     public func kick(_ userID: UInt32, reason: String) {
@@ -1026,7 +1096,9 @@ public final class WiredSession {
     }
 
     public func reloadNews() {
-        pendingNews = nil
+        // A list that is arriving is left to arrive.
+        if newsListsUnderWay == 0 { pendingNews = nil }
+        newsListsUnderWay += 1
         send("NEWS")
     }
 
@@ -1045,7 +1117,8 @@ public final class WiredSession {
 
     public func list(_ path: String, completion: ((DirectoryListing) -> Void)? = nil) {
         if let completion { listCallbacks[path, default: []].append(completion) }
-        pendingListings[path] = []
+        // What has arrived for an earlier LIST of this path stays: its 411
+        // is still to come, and answers everyone who is waiting.
         if listings[path] == nil { listings[path] = DirectoryListing() } else { listings[path]!.loading = true }
         send("LIST", [path], key: path)
         changed()
@@ -1058,12 +1131,13 @@ public final class WiredSession {
 
     public func search(_ query: String) {
         guard !query.isEmpty else {
-            searchResults = nil
-            changed()
+            clearSearch()
             return
         }
+        searchResults = nil
         pendingSearch = []
         searching = true
+        searchesUnderWay += 1
         send("SEARCH", [query])
         changed()
     }

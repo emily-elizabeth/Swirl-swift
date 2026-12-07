@@ -67,7 +67,7 @@ Sources/SwirlKit/   protocol engine, no UI: builds and tests on any platform
   Session.swift       all session state and commands
   Models.swift        users, chats, files, transfers, privileges, accounts
 Sources/Swirl/      the SwiftUI app
-Tests/SwirlKitTests/ integration tests against a live server
+Tests/SwirlKitTests/ tests, most of them against a live server
 ```
 
 `WiredSession` holds the whole client state as plain structs and calls
@@ -84,8 +84,8 @@ folder downloads, search and resumed downloads:
 SWIRL_TEST_ADDRESS=127.0.0.1:2000 SWIRL_TEST_ADMIN_PASSWORD=<password> swift test
 ```
 
-Without those variables only the tests that need no server run
-(`WireTests` and `ErrorAttributionTests`); the rest are skipped.
+Without those variables only the tests that need no server run; the rest are
+skipped.
 
 The reconnect tests also need a deliberately unreliable proxy in front of the
 server, which they tell to cut or freeze connections:

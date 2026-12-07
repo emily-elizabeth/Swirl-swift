@@ -212,6 +212,23 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(eventually(admin) {
             admin.news.last?.id != announced && admin.news.last?.text == marker && admin.news.last?.date != nil
         })
+
+        // A guest may not clear the news. Its own list is emptied when the
+        // command goes out, and is fetched again when the server refuses.
+        // Nothing else is under way that could bring the post back.
+        XCTAssertTrue(eventually(guest) { guest.news.last?.text == marker })
+        on(guest) { guest.clearNews() }
+        XCTAssertTrue(eventually(guest) { guest.news.last?.text == marker })
+    }
+
+    func testWhoWaitsForAnAnswerHearsAboutADisconnect() throws {
+        let guest = try connected("Guest")
+        var result: Result<FileInfo, Error>?
+        on(guest) {
+            guest.stat("/Uploads") { result = $0 }
+            guest.disconnect()
+        }
+        guard case .failure? = result else { return XCTFail("no answer, or an answer: \(String(describing: result))") }
     }
 
     func testFilesAndTransfers() throws {
