@@ -72,6 +72,9 @@ final class ControlConnection {
         }
     }
 
+    /// The address the server was reached at.
+    var remoteAddress: SocketAddress? { channel?.remoteAddress }
+
     func send(_ name: String, _ fields: [String] = []) {
         guard let channel else { return }
         channel.writeAndFlush(Encode.command(name, fields, allocator: channel.allocator), promise: nil)
@@ -136,10 +139,20 @@ final class DataConnection {
     private let lock = NSLock()
 
     /// `progress` gets the number of new bytes; `completion` fires once, with
-    /// nil when every byte made it across.
-    func start(host: String, port: Int, key: String, mode: Mode,
+    /// nil when every byte made it across, unless the connection is cancelled
+    /// before it is made. The file handle in `mode` is the connection's alone
+    /// from here on. Its handler closes it where it is used, on the event
+    /// loop, when the channel ends or is given up; nobody else may, because
+    /// two closes from two threads can close a descriptor twice, and the
+    /// second time it may be someone else's. If no channel is ever made, the
+    /// handle closes itself when it is let go of.
+    ///
+    /// `address` is an address, not a host name: looking the name up again
+    /// could lead to another machine, or to the same one by a route the
+    /// server doesn't know the client by. It also means one connection
+    /// attempt, and so one channel for the handler's state.
+    func start(address: SocketAddress, key: String, mode: Mode,
                progress: @escaping (Int64) -> Void, completion: @escaping (Error?) -> Void) {
-        let handler = DataHandler(key: key, mode: mode, progress: progress, completion: completion)
         let bootstrap = ClientBootstrap(group: TLS.group)
             .connectTimeout(.seconds(15))
             .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
@@ -147,14 +160,14 @@ final class DataConnection {
                 do {
                     try channel.pipeline.syncOperations.addHandlers([
                         try NIOSSLClientHandler(context: TLS.context, serverHostname: nil),
-                        handler,
+                        DataHandler(key: key, mode: mode, progress: progress, completion: completion),
                     ])
                     return channel.eventLoop.makeSucceededVoidFuture()
                 } catch {
                     return channel.eventLoop.makeFailedFuture(error)
                 }
             }
-        bootstrap.connect(host: host, port: port).whenComplete { [weak self] result in
+        bootstrap.connect(to: address).whenComplete { [weak self] result in
             switch result {
             case .failure(let error):
                 completion(error)
@@ -178,8 +191,9 @@ final class DataConnection {
     }
 }
 
-private final class DataHandler: ChannelInboundHandler {
+private final class DataHandler: ChannelDuplexHandler {
     typealias InboundIn = ByteBuffer
+    typealias OutboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
     private let key: String
@@ -189,6 +203,9 @@ private final class DataHandler: ChannelInboundHandler {
     private var received: Int64 = 0
     private var sent: Int64 = 0
     private var error: Error?
+    /// Set when the connection is to end. The file is not used after that,
+    /// although data can still arrive while TLS shuts down.
+    private var stopped = false
     private static let chunkSize = 64 * 1024
 
     init(key: String, mode: DataConnection.Mode, progress: @escaping (Int64) -> Void, completion: @escaping (Error?) -> Void) {
@@ -205,7 +222,7 @@ private final class DataHandler: ChannelInboundHandler {
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard case .download(let handle, let expected) = mode else { return }
+        guard !stopped, case .download(let handle, let expected) = mode else { return }
         let buffer = unwrapInboundIn(data)
         let take = Int(min(Int64(buffer.readableBytes), max(0, expected - received)))
         guard take > 0 else { return }
@@ -213,16 +230,20 @@ private final class DataHandler: ChannelInboundHandler {
             try handle.write(contentsOf: Data(buffer.readableBytesView.prefix(take)))
         } catch {
             self.error = error
+            stop()
             context.close(promise: nil)
             return
         }
         received += Int64(take)
         progress(Int64(take))
-        if received >= expected { context.close(promise: nil) }
+        if received >= expected {
+            stop()
+            context.close(promise: nil)
+        }
     }
 
     private func sendNext(context: ChannelHandlerContext) {
-        guard case .upload(let handle, let remaining) = mode else { return }
+        guard !stopped, case .upload(let handle, let remaining) = mode else { return }
         let left = remaining - sent
         guard left > 0 else {
             // Everything is written; the server closes the connection once it has it all.
@@ -233,11 +254,13 @@ private final class DataHandler: ChannelInboundHandler {
             data = try handle.read(upToCount: Int(min(Int64(Self.chunkSize), left))) ?? Data()
         } catch {
             self.error = error
+            stop()
             context.close(promise: nil)
             return
         }
         guard !data.isEmpty else {
             self.error = ConnectionError("The local file got shorter during the upload.")
+            stop()
             context.close(promise: nil)
             return
         }
@@ -257,12 +280,34 @@ private final class DataHandler: ChannelInboundHandler {
         }
     }
 
+    /// Stops using the file and closes it. Only this handler uses it once the
+    /// connection is started, so this is the place. More than once does no harm.
+    private func stop() {
+        stopped = true
+        switch mode {
+        case .download(let handle, _), .upload(let handle, _): try? handle.close()
+        }
+    }
+
+    /// A close asked for from outside: the transfer was stopped.
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+        stop()
+        context.close(mode: mode, promise: promise)
+    }
+
+    /// Also reached for a channel that was closed before it became active,
+    /// which gets no `channelInactive`.
+    func handlerRemoved(context: ChannelHandlerContext) {
+        stop()
+    }
+
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         // The server ending the stream without a TLS close_notify is normal here.
         if let sslError = error as? NIOSSLError, case .uncleanShutdown = sslError {
             return
         }
         self.error = self.error ?? error
+        stop()
         context.close(promise: nil)
     }
 
@@ -274,6 +319,7 @@ private final class DataHandler: ChannelInboundHandler {
         case .upload(_, let remaining):
             if result == nil && sent < remaining { result = ConnectionError("The transfer was interrupted.") }
         }
+        stop()
         completion?(result)
         completion = nil
         context.fireChannelInactive()

@@ -104,7 +104,6 @@ public final class WiredSession {
         /// is out. Until then no answer from the server can be meant for it.
         var asked: Int?
         var connection: DataConnection?
-        var handle: FileHandle?
         var startDate = Date()
         var progress: ProgressAccumulator?
     }
@@ -388,7 +387,6 @@ public final class WiredSession {
     private func resetState(keepingPublicChat: Bool = false) {
         for (id, rt) in runtime {
             rt.connection?.cancel()
-            try? rt.handle?.close()
             if let i = transfers.firstIndex(where: { $0.id == id }), transfers[i].state.isActive {
                 transfers[i].state = .failed("Disconnected")
             }
@@ -1326,10 +1324,8 @@ public final class WiredSession {
     public func cancel(_ id: UUID) {
         guard let i = transfers.firstIndex(where: { $0.id == id }), transfers[i].state.isActive else { return }
         transfers[i].state = .cancelled
-        if let rt = runtime.removeValue(forKey: id) {
-            rt.connection?.cancel()
-            try? rt.handle?.close()
-        }
+        // The file is the connection's: it closes it when it has stopped using it.
+        runtime.removeValue(forKey: id)?.connection?.cancel()
         changed()
     }
 
@@ -1399,13 +1395,11 @@ public final class WiredSession {
                 let handle = try FileHandle(forWritingTo: partial)
                 try handle.truncate(atOffset: UInt64(offset))
                 try handle.seek(toOffset: UInt64(offset))
-                rt.handle = handle
                 // Not as a subtraction first: the size comes from the server's listing.
                 mode = .download(handle: handle, expected: item.size > offset ? item.size - offset : 0)
             case .upload:
                 let handle = try FileHandle(forReadingFrom: item.localURL)
                 try handle.seek(toOffset: UInt64(offset))
-                rt.handle = handle
                 mode = .upload(handle: handle, remaining: max(0, item.size - offset))
             }
         } catch {
@@ -1433,7 +1427,16 @@ public final class WiredSession {
         rt.startDate = Date()
         runtime[id] = rt
 
-        connection.start(host: host, port: port + 1, key: key, mode: mode,
+        // The server's transfer port, at the address the control connection
+        // reached the server by.
+        guard port < Int(UInt16.max), var address = self.connection?.remoteAddress else {
+            queue.async { [weak self] in
+                self?.transferFinished(id, error: ConnectionError("There is no transfer port to connect to."))
+            }
+            return
+        }
+        address.port = port + 1
+        connection.start(address: address, key: key, mode: mode,
                          progress: { accumulator.add($0) },
                          completion: { [weak self] error in
                              accumulator.flush()
@@ -1444,7 +1447,6 @@ public final class WiredSession {
 
     private func transferFinished(_ id: UUID, error: Error?) {
         let rt = runtime.removeValue(forKey: id)
-        try? rt?.handle?.close()
         guard let i = transfers.firstIndex(where: { $0.id == id }), transfers[i].state.isActive else { return }
         if let error {
             transfers[i].state = .failed(Self.describe(error))
