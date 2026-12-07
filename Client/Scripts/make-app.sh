@@ -21,7 +21,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key>
     <string>Swirl</string>
     <key>CFBundleIdentifier</key>
-    <string>com.swirl.client</string>
+    <string>nf.free.emily-elizabeth.swirl</string>
     <key>CFBundleExecutable</key>
     <string>Swirl</string>
     <key>CFBundleIconFile</key>

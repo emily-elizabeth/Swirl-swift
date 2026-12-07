@@ -7,6 +7,11 @@ import SwirlKit
 struct SwirlApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    init() {
+        // Before any window reads a setting.
+        EarlierBundleID.bringOverSettings()
+    }
+
     var body: some Scene {
         // Every window is its own connection; File > New Window (⌘N) opens another.
         // A window opened from the Bookmarks menu carries that bookmark's id.
@@ -25,6 +30,25 @@ struct SwirlApp: App {
         Settings {
             SettingsView()
         }
+    }
+}
+
+/// Swirl.app was com.swirl.client before it was nf.free.emily-elizabeth.swirl.
+/// Settings and bookmarks are kept per bundle id, so the ones saved under the
+/// old id are copied over once. Passwords are in the Keychain under a name of
+/// their own and need nothing.
+enum EarlierBundleID {
+    static let id = "com.swirl.client"
+    private static let doneKey = "broughtOverSettingsFromEarlierBundleID"
+
+    static func bringOverSettings() {
+        let defaults = UserDefaults.standard
+        guard Bundle.main.bundleIdentifier != id, !defaults.bool(forKey: doneKey) else { return }
+        // Anything already set under the new id stays as it is.
+        for (key, value) in defaults.persistentDomain(forName: id) ?? [:] where defaults.object(forKey: key) == nil {
+            defaults.set(value, forKey: key)
+        }
+        defaults.set(true, forKey: doneKey)
     }
 }
 
