@@ -127,6 +127,27 @@ final class FileStore {
         return (e, isDir.boolValue)
     }
 
+    /// Whether two URLs name the same entry of the same folder, as two
+    /// spellings of one name do on a volume that ignores case. Two hard links
+    /// to one file are the same item but not the same entry. False also when
+    /// the volume doesn't tell.
+    static func isSameEntry(_ a: URL, _ b: URL) -> Bool {
+        func identifier(_ url: URL) -> (any NSCopying & NSSecureCoding & NSObjectProtocol)? {
+            try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        }
+        func same(_ a: URL, _ b: URL) -> Bool {
+            guard let first = identifier(a), let second = identifier(b) else { return false }
+            return first.isEqual(second)
+        }
+        // The name as the folder has it, whichever spelling the URL uses.
+        func nameOnDisk(_ url: URL) -> [UInt8]? {
+            (try? url.resourceValues(forKeys: [.nameKey]).name).map { Array($0.utf8) }
+        }
+        guard same(a, b), same(a.deletingLastPathComponent(), b.deletingLastPathComponent()),
+              let first = nameOnDisk(a), let second = nameOnDisk(b) else { return false }
+        return first == second
+    }
+
     // MARK: Folder types
 
     func folderType(of url: URL) -> FileType {

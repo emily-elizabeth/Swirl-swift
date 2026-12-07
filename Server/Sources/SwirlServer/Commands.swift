@@ -267,7 +267,8 @@ extension WiredServer {
         let chatID = try id(cmd, 0)
         let chat = try memberChat(chatID, c)
         if chatID == Wired.publicChat { try require(c, .changeTopic) }
-        let topic = ChatTopic(nick: c.nick, login: c.login, ip: c.ip, time: Date(), topic: cmd[1])
+        let text = cmd.fields.dropFirst().joined(separator: Wired.fs)
+        let topic = ChatTopic(nick: c.nick, login: c.login, ip: c.ip, time: Date(), topic: text)
         chat.topic = topic
         chat.broadcast(.chatTopic, topic.fields(chat: chatID))
     }
@@ -478,15 +479,23 @@ extension WiredServer {
         // part of one Character and would hide the prefix.
         guard !toPath.utf8.starts(with: (fromPath + "/").utf8) else { throw WiredError(.permissionDenied) }
 
-        let caseOnlyRename = fromPath != toPath && fromPath.lowercased() == toPath.lowercased()
-        if caseOnlyRename {
-            // On case-insensitive volumes (the macOS default) the destination
-            // "exists" already; go through a temporary name.
+        if files.exists(toURL).exists {
+            // On a volume that ignores case (the macOS default), a new
+            // spelling of the item's own name "exists" already. That is a
+            // rename, and it goes through a temporary name. Anything else
+            // at the destination is in the way: another item, a hard link
+            // to this one, or the item itself under the name it has.
+            guard fromPath != toPath, FileStore.isSameEntry(fromURL, toURL) else { throw WiredError(.fileExists) }
             let temp = fromURL.deletingLastPathComponent().appendingPathComponent(".swirl-rename-\(UUID().uuidString)")
             try FileManager.default.moveItem(at: fromURL, to: temp)
-            try FileManager.default.moveItem(at: temp, to: toURL)
+            do {
+                try FileManager.default.moveItem(at: temp, to: toURL)
+            } catch {
+                // Not left under a name no client can reach.
+                try? FileManager.default.moveItem(at: temp, to: fromURL)
+                throw error
+            }
         } else {
-            guard !files.exists(toURL).exists else { throw WiredError(.fileExists) }
             try FileManager.default.moveItem(at: fromURL, to: toURL)
         }
         files.moveComment(from: fromURL, to: toURL)
@@ -521,8 +530,6 @@ extension WiredServer {
         guard exists, !isDir else { throw WiredError(.fileNotFound) }
         let limit = c.privileges[.downloadLimit]
         if limit > 0 && transferCount(for: c, kind: .download) >= limit { throw WiredError(.queueLimitExceeded) }
-        if transfers.contains(where: { $0.client === c && $0.kind == .download && $0.path == path }) { return }
-
         let size = FileStore.size(of: url)
         let offset = min(max(cmd.int64(1) ?? 0, 0), size)
         let transfer = Transfer(kind: .download, client: c, path: path, url: url, finalURL: nil,
