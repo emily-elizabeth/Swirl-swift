@@ -186,13 +186,21 @@ final class FileStore {
         url.deletingLastPathComponent().appendingPathComponent(metadataName).appendingPathComponent("comments")
     }
 
+    /// The comments of a folder's items are kept in one file, in the original
+    /// server's format: `name FS comment GS` for each item. Version 1.0 of
+    /// this server ended each record with RS instead. Every writer ends the
+    /// last record too, so the file's last byte tells which it is; the other
+    /// byte may then be part of a comment.
     private func readComments(_ file: URL) -> [String: String] {
         guard let data = try? Data(contentsOf: file) else { return [:] }
+        let separator = data.last == Wired.RS ? Wired.RS : Wired.GS
         var result: [String: String] = [:]
-        for record in data.split(separator: Wired.RS) {
+        for record in data.split(separator: separator) {
             let parts = record.split(separator: Wired.FS, maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2 else { continue }
-            result[String(decoding: parts[0], as: UTF8.self)] = String(decoding: parts[1], as: UTF8.self)
+            // Version 1.0 could store an FS in a comment. It would be a field of its own in a 402.
+            let comment = parts[1].map { $0 == Wired.FS ? Wired.SP : $0 }
+            result[String(decoding: parts[0], as: UTF8.self)] = String(decoding: comment, as: UTF8.self)
         }
         return result
     }
@@ -206,7 +214,7 @@ final class FileStore {
         var data = Data()
         for (name, comment) in comments.sorted(by: { $0.key < $1.key }) {
             data.append(contentsOf: Array(name.utf8)); data.append(Wired.FS)
-            data.append(contentsOf: Array(comment.utf8)); data.append(Wired.RS)
+            data.append(contentsOf: Array(comment.utf8)); data.append(Wired.GS)
         }
         try data.write(to: file, options: .atomic)
     }
@@ -216,9 +224,16 @@ final class FileStore {
     }
 
     func setComment(_ comment: String, for url: URL) throws {
+        let name = url.lastPathComponent
+        // A separator in the name can't be stored; one in the comment would
+        // end the record early and start another, for some other item. The
+        // original server reads the file as C strings, which end at a NUL.
+        let unstorable: Set<UInt8> = [Wired.FS, Wired.GS, Wired.RS, 0]
+        guard !name.utf8.contains(where: unstorable.contains) else { throw WiredError(.commandFailed) }
+        let text = String(decoding: comment.utf8.map { unstorable.contains($0) ? Wired.SP : $0 }, as: UTF8.self)
         let file = commentsURL(forItemAt: url)
         var comments = readComments(file)
-        comments[url.lastPathComponent] = comment.isEmpty ? nil : comment
+        comments[name] = text.isEmpty ? nil : text
         try writeComments(comments, to: file)
     }
 

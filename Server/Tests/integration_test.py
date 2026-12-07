@@ -443,6 +443,14 @@ check(st is not None and st[6] == "a fine file", "MOVE works and carries the com
 admin.send("MOVE", "/Uploads/Stuff/renamed.bin", "/Uploads/Stuff/RENAMED.bin")
 admin.send("STAT", "/Uploads/Stuff/RENAMED.bin")
 check(admin.expect(402) is not None, "case-only rename works")
+admin.send("COMMENT", "/Uploads/big.bin", "one\x1emismatch.bin.WiredTransfer" + FS + "two\x1dthree")
+comments = []
+for path in ("/Uploads/big.bin", "/Uploads/mismatch.bin.WiredTransfer"):
+    admin.send("STAT", path)
+    st = admin.expect(402)
+    comments.append(st[6:] if st else None)
+check(comments == [["one mismatch.bin.WiredTransfer two three"], [""]],
+      f"separators in a comment stay inside it and don't reach another file (got {comments})")
 admin.send("FOLDER", "/Public")
 admin.send("TYPE", "/Public", 2)
 admin.send("STAT", "/Public")

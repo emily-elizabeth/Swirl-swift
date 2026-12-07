@@ -46,7 +46,7 @@ swirl passwd <user> <password> [--root <dir>] set a password ("" for none)
 | `news.json` | News posts. |
 | `banner.png` | Optional. Sent in reply to `BANNER`. |
 | `certificate.pem`, `private-key.pem` | TLS identity. Replace with your own if you like. |
-| `files/` | The shared files. Folder types and comments live in hidden `.wired` folders. |
+| `files/` | The shared files. Folder types and comments live in hidden `.wired` folders, in the original server's format, so a files folder can be carried over with them. |
 
 ### `swirl.json`
 
