@@ -243,6 +243,7 @@ namespace Swirl.Windows
             Text = title;
             Font = SystemFonts.MessageBoxFont;
             FormBorderStyle = multiline ? FormBorderStyle.Sizable : FormBorderStyle.FixedDialog;
+            Icon = AppIcon.Window;
             MinimizeBox = false;
             MaximizeBox = false;
             ShowInTaskbar = false;
@@ -282,6 +283,23 @@ namespace Swirl.Windows
         {
             using (var dialog = new InputDialog(title, prompt, initial, okText, multiline))
                 return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.input.Text : null;
+        }
+    }
+
+    /// <summary>Swirl's icon for window title bars, from the Swirl.ico built into the program.</summary>
+    internal static class AppIcon
+    {
+        private static Icon window;
+
+        public static Icon Window
+        {
+            get
+            {
+                if (window != null) return window;
+                using (var stream = typeof(AppIcon).Assembly.GetManifestResourceStream("Swirl.ico"))
+                    window = stream != null ? new Icon(stream) : SystemIcons.Application;
+                return window;
+            }
         }
     }
 }

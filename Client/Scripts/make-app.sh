@@ -24,6 +24,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <string>com.swirl.client</string>
     <key>CFBundleExecutable</key>
     <string>Swirl</string>
+    <key>CFBundleIconFile</key>
+    <string>Swirl</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -39,6 +41,22 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# The app icon, from the PNGs in swirl_icon/ at the top of the repository.
+# Each size is also used as the @2x of the size half as big.
+ICONS="../swirl_icon"
+if [ -d "$ICONS" ] && command -v iconutil >/dev/null 2>&1; then
+    WORK=$(mktemp -d)
+    mkdir "$WORK/Swirl.iconset"
+    for spec in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 \
+                256:128x128@2x 256:256x256 512:256x256@2x 512:512x512; do
+        cp "$ICONS/spiral-galaxy-${spec%%:*}.png" "$WORK/Swirl.iconset/icon_${spec#*:}.png"
+    done
+    iconutil -c icns "$WORK/Swirl.iconset" -o "$APP/Contents/Resources/Swirl.icns"
+    rm -rf "$WORK"
+else
+    echo "No icon: $ICONS or iconutil is missing" >&2
+fi
 
 # Ad-hoc signature so Gatekeeper lets it run locally on Apple silicon.
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true

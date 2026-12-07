@@ -276,6 +276,7 @@ namespace Swirl.Windows
             Text = "Info for " + info.Nick;
             Font = SystemFonts.MessageBoxFont;
             FormBorderStyle = FormBorderStyle.FixedDialog;
+            Icon = AppIcon.Window;
             MaximizeBox = MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
@@ -342,6 +343,7 @@ namespace Swirl.Windows
             Text = "Info for " + item.Name;
             Font = SystemFonts.MessageBoxFont;
             FormBorderStyle = FormBorderStyle.FixedDialog;
+            Icon = AppIcon.Window;
             MaximizeBox = MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
@@ -438,6 +440,7 @@ namespace Swirl.Windows
             Text = "Swirl Settings";
             Font = SystemFonts.MessageBoxFont;
             FormBorderStyle = FormBorderStyle.FixedDialog;
+            Icon = AppIcon.Window;
             MaximizeBox = MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;

@@ -17,6 +17,8 @@
     <FileAlignment>512</FileAlignment>
     <Deterministic>true</Deterministic>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The icon Explorer and the taskbar show for Swirl.exe. -->
+    <ApplicationIcon>Swirl.ico</ApplicationIcon>
     <StartupObject>Swirl.Windows.Program</StartupObject>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
@@ -56,6 +58,9 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="app.manifest" />
+    <!-- Also built in, for the windows' title bars (see AppIcon). Made from
+         swirl_icon/ at the top of the repository. -->
+    <EmbeddedResource Include="Swirl.ico"><LogicalName>Swirl.ico</LogicalName></EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\SwirlNet\SwirlNet.csproj">

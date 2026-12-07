@@ -39,7 +39,7 @@ namespace Swirl.Windows
             ClientSize = new Size(Dpi.S(980), Dpi.S(640));
             MinimumSize = new Size(Dpi.S(720), Dpi.S(460));
             StartPosition = FormStartPosition.WindowsDefaultLocation;
-            Icon = SystemIcons.Application;
+            Icon = AppIcon.Window;
 
             Session = new WiredSession(AppSettings.Nick, AppSettings.Status, AppSettings.Icon, AppSettings.DownloadsFolder, Post);
 
