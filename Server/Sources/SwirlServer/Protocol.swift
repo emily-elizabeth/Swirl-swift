@@ -17,6 +17,9 @@ public enum Wired {
     public static let publicChat: UInt32 = 1
     /// RFC 2 §4.2: the "Wired checksum" covers the first megabyte of a file.
     public static let checksumLength = 1_048_576
+    /// The longest command accepted, in bytes. This is the original server's
+    /// limit; a client's icon image is the largest field in normal use.
+    public static let maximumCommandLength = 262_144
     /// Suffix the original wired server used for partially uploaded files.
     public static let partialSuffix = ".WiredTransfer"
 }
@@ -160,6 +163,7 @@ final class EOTFrameDecoder: ByteToMessageDecoder {
             return .needMoreData
         }
         let length = index - view.startIndex
+        if length > maximumFrameLength { throw FrameTooLong() }
         let frame = buffer.readSlice(length: length)!
         buffer.moveReaderIndex(forwardBy: 1)
         context.fireChannelRead(wrapInboundOut(frame))

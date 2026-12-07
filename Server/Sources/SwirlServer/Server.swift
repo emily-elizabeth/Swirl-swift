@@ -84,7 +84,7 @@ public final class WiredServer {
         let control = try bind(port: config.port) { [unowned self] channel in
             try channel.pipeline.syncOperations.addHandlers([
                 NIOSSLServerHandler(context: self.sslContext),
-                ByteToMessageHandler(EOTFrameDecoder(maximumFrameLength: 16 * 1024 * 1024)),
+                ByteToMessageHandler(EOTFrameDecoder(maximumFrameLength: Wired.maximumCommandLength)),
                 ControlHandler(server: self),
             ])
         }
@@ -239,9 +239,15 @@ public final class WiredServer {
         }
     }
 
-    /// Runs blocking file-system work off the event loop and hands the result back on it.
-    func offload<T>(_ work: @escaping () throws -> T, completion: @escaping (Result<T, Error>) -> Void) {
-        threadPool.runIfActive(eventLoop: loop, work).whenComplete(completion)
+    /// Runs blocking file-system work for a command of `client` off the event
+    /// loop and hands the result back on it. The client counts as busy until
+    /// then.
+    func offload<T>(for client: Client, _ work: @escaping () throws -> T, completion: @escaping (Result<T, Error>) -> Void) {
+        client.beginWork()
+        threadPool.runIfActive(eventLoop: loop, work).whenComplete { result in
+            completion(result)
+            client.endWork()
+        }
     }
 
     /// Re-reads account privileges for everyone logged in with `matching` accounts,
@@ -270,11 +276,22 @@ final class ControlHandler: ChannelInboundHandler {
     private let server: WiredServer
     private var client: Client?
     private var loginTimeout: Scheduled<Void>?
+    private var context: ChannelHandlerContext?
+    /// Commands that were read but can't be handled yet.
+    private var held = CircularBuffer<ByteBuffer>()
+    /// True while a command is being handled on the event loop. One flush of
+    /// a long reply can make the connection unwritable and writable again,
+    /// which must not start the next command in the middle of that reply.
+    private var handling = false
 
     init(server: WiredServer) { self.server = server }
 
+    func handlerAdded(context: ChannelHandlerContext) { self.context = context }
+    func handlerRemoved(context: ChannelHandlerContext) { self.context = nil }
+
     func channelActive(context: ChannelHandlerContext) {
         let client = server.clientConnected(context.channel)
+        client.onWorkChange = { [weak self] in self?.proceed() }
         self.client = client
         let seconds = server.config.loginTimeout
         if seconds > 0 {
@@ -288,20 +305,62 @@ final class ControlHandler: ChannelInboundHandler {
         context.fireChannelActive()
     }
 
+    /// A client's commands are handled one at a time and in order: not while
+    /// work for an earlier one is still running off the event loop, and not
+    /// while its connection has stopped taking the replies. So the replies
+    /// come in the order of the commands, and a client that sends requests
+    /// without reading the answers can't make them pile up.
+    private func canHandleNext(_ context: ChannelHandlerContext) -> Bool {
+        context.channel.isWritable && client?.isBusy != true
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let frame = unwrapInboundIn(data)
+        if held.isEmpty && canHandleNext(context) {
+            handle(frame)
+            proceed()
+        } else {
+            held.append(frame)
+        }
+    }
+
+    private func handle(_ frame: ByteBuffer) {
         guard let client, let command = Command(frame: frame) else { return }
+        handling = true
+        defer { handling = false }
         server.handle(command, from: client)
+    }
+
+    /// Handles what was held as far as possible, and reads on only when
+    /// nothing is in the way. Handling a command can change both conditions,
+    /// which calls this again while the command is being handled; that
+    /// inner call does nothing, and this is run again after the command.
+    private func proceed() {
+        guard let context, !handling else { return }
+        while canHandleNext(context), let frame = held.popFirst() { handle(frame) }
+        _ = context.channel.setOption(ChannelOptions.autoRead, value: held.isEmpty && canHandleNext(context))
+    }
+
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        proceed()
+        context.fireChannelWritabilityChanged()
     }
 
     func channelInactive(context: ChannelHandlerContext) {
         loginTimeout?.cancel()
-        if let client { server.clientDisconnected(client) }
+        held.removeAll()
+        if let client {
+            client.onWorkChange = nil
+            server.clientDisconnected(client)
+        }
         client = nil
         context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if error is EOTFrameDecoder.FrameTooLong {
+            Log.info("Closing the connection from \(client?.ip ?? "?"): a command was longer than \(Wired.maximumCommandLength) bytes")
+        }
         context.close(promise: nil)
     }
 }

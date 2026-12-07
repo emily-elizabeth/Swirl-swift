@@ -597,6 +597,93 @@ check(sorted(e[0] for e in entries) == ["/Drop Box/inner", "/Drop Box/secret.txt
 editor.close()
 admin.drain(); guest.drain()
 
+print("Order of replies")
+admin.drain(); guest.drain()
+stale = 0
+for round in range(5):
+    for i in range(40):
+        admin.send("FOLDER", f"/Uploads/Bulk/{i}" if i else "/Uploads/Bulk")
+    admin.sock.sendall(b"DELETE /Uploads/Bulk" + EOT + b"LIST /Uploads" + EOT)
+    entries, _ = admin.collect(410, 411)
+    stale += any(e[0] == "/Uploads/Bulk" for e in entries)
+check(stale == 0, "a LIST sent right behind a DELETE doesn't show what was deleted")
+big = [Conn(nick="Big"), Conn(nick="Bigger")]
+for b in big:
+    b.send("ICON", 0, "A" * 100_000)    # two entries of the user list that each fill a flush of the reply
+admin.drain(1.0); guest.drain(); alice.drain(); big[0].drain(1.0)
+big[0].sock.sendall(b"LIST /" + EOT + b"WHO 1" + EOT + b"PING" + EOT)
+codes = []
+while 202 not in codes:
+    m = big[0].recv()
+    if m is None:
+        break
+    codes.append(m[0])
+check(codes[-2:] == [311, 202], "a command that was waiting isn't answered in the middle of a long reply")
+for b in big:
+    b.close()
+admin.drain(); guest.drain(); alice.drain()
+
+print("Slow readers")
+flood = Conn(nick="Flood")
+flood.send("ICON", 0, "A" * 200_000)        # makes every user list about 200 KB long
+admin.drain(1.0); guest.drain()
+flood.sock.sendall((b"WHO 1" + EOT) * 100 + b"MSG " + str(admin.id).encode() + FS.encode() + b"done" + EOT)
+check(admin.expect(305, timeout=3) is None, "the commands of a client that isn't reading its replies wait")
+served = None
+deadline = time.time() + 30
+flood.sock.settimeout(0.2)
+while served is None and time.time() < deadline:
+    try:
+        flood.sock.recv(1 << 20)
+    except (socket.timeout, ssl.SSLError):
+        served = admin.expect(305, timeout=0.2)
+check(served is not None, "and are handled once it has read them")
+flood.close()
+limit = 262_144
+long = Conn(expect_login=False, send_login=False)
+long.send("NICK", "A" * (limit - len("NICK ")))
+long.send("PING")
+check(long.expect(202) is not None, "a command of exactly 262144 bytes is accepted")
+long.send("NICK", "A" * (limit - len("NICK ") + 1))
+long.sock.settimeout(5)
+try:
+    cut = long.sock.recv(100) == b""
+except socket.timeout:
+    cut = False
+except (ssl.SSLError, OSError):
+    cut = True
+check(cut, "a command one byte longer closes the connection")
+long.close()
+deaf = Conn(nick="Deaf")
+admin.drain(); guest.drain()
+admin.send("PRIVCHAT")
+room = admin.expect(330)[0]
+admin.send("INVITE", deaf.id, room)
+deaf.expect(331)
+deaf.send("JOIN", room)
+admin.expect(302)
+line = "x" * 250_000
+left = None
+for _ in range(240):            # up to 60 MB for Deaf, which reads none of it
+    admin.send("SAY", room, line)
+    while left is None:         # until this line comes back, so the admin never falls behind
+        m = admin.recv(10)
+        if m is None or m[0] == 300:
+            break
+        if m[0] == 303 and m[1] == [room, str(deaf.id)]:
+            left = m
+    if left is not None:
+        break
+deadline = time.time() + 10     # the connection closes a few seconds after the limit is reached
+while left is None and time.time() < deadline:
+    m = admin.recv(1)
+    if m is not None and m[0] == 303 and m[1] == [room, str(deaf.id)]:
+        left = m
+check(left is not None, "a client that lets 32 MiB of others' messages pile up is disconnected")
+admin.send("LEAVE", room)
+deaf.close()
+admin.drain(); guest.drain()
+
 print("Kick / ban")
 admin.drain(); guest.drain(); alice.drain()
 guest.send("KICK", alice.id, "go")
