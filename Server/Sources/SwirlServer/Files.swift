@@ -36,17 +36,49 @@ final class FileStore {
 
     // MARK: Paths
 
+    /// The components of a path. It is split at every "/" byte, the way the
+    /// file system does it. Splitting a String by Character would miss a "/"
+    /// that forms one Character with a combining mark next to it, and with it
+    /// whatever follows, a ".." for example.
+    static func components(of path: String) -> [String] {
+        path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Whether a file name starts with a dot, by its first byte like the file system sees it.
+    private static func isDotName(_ name: String) -> Bool {
+        name.utf8.first == UInt8(ascii: ".")
+    }
+
+    /// The metadata folder, in any case: the volume may not tell them apart.
+    private func isMetadataName(_ name: String) -> Bool {
+        name.caseInsensitiveCompare(metadataName) == .orderedSame
+    }
+
+    /// Code points an HFS+ volume skips when it compares names. With one of
+    /// them in front, ".wired" or a dot-file is still found, under a name
+    /// that doesn't start with a dot.
+    private static let skippedByHFS: [ClosedRange<UInt32>] = [0x200C...0x200F, 0x202A...0x202E, 0x206A...0x206F, 0xFEFF...0xFEFF]
+
+    private static func withoutSkippedCodePoints(_ name: String) -> String {
+        String(String.UnicodeScalarView(name.unicodeScalars.filter { scalar in
+            !skippedByHFS.contains { $0.contains(scalar.value) }
+        }))
+    }
+
     /// Normalizes a client path to "/a/b". Returns nil for paths that try to
     /// climb out of the files directory or reach hidden metadata.
     func normalize(_ path: String) -> String? {
         var components: [String] = []
-        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
-            let c = String(part)
+        for c in Self.components(of: path) {
             if c == "." { continue }
             if c == ".." { return nil }
-            if c == metadataName { return nil }
-            if c.hasPrefix(".") && !showDotFiles { return nil }
-            if c.contains("\0") { return nil }
+            let seen = Self.withoutSkippedCodePoints(c)
+            if isMetadataName(seen) { return nil }
+            if Self.isDotName(seen) && !showDotFiles { return nil }
+            if c.utf8.contains(0) { return nil }
+            // URL drops a byte order mark from the start of a name, so the
+            // name on disk would not be the one that was checked.
+            if c.unicodeScalars.contains("\u{FEFF}") { return nil }
             components.append(c)
         }
         return "/" + components.joined(separator: "/")
@@ -54,7 +86,7 @@ final class FileStore {
 
     func url(for normalizedPath: String) -> URL {
         var url = root
-        for c in normalizedPath.split(separator: "/") { url.appendPathComponent(String(c)) }
+        for c in Self.components(of: normalizedPath) { url.appendPathComponent(c) }
         return url
     }
 
@@ -65,12 +97,11 @@ final class FileStore {
     }
 
     static func parent(of path: String) -> String {
-        let parts = path.split(separator: "/")
-        return "/" + parts.dropLast().joined(separator: "/")
+        "/" + components(of: path).dropLast().joined(separator: "/")
     }
 
     static func name(of path: String) -> String {
-        path.split(separator: "/").last.map(String.init) ?? ""
+        components(of: path).last ?? ""
     }
 
     static func join(_ dir: String, _ name: String) -> String {
@@ -123,7 +154,7 @@ final class FileStore {
 
     /// Paths of every folder from the root down to `path` (optionally including it).
     private func ancestors(of path: String, includingSelf: Bool) -> [String] {
-        let parts = path.split(separator: "/").map(String.init)
+        let parts = Self.components(of: path)
         let n = includingSelf ? parts.count : max(0, parts.count - 1)
         return (0..<n).map { "/" + parts[0...$0].joined(separator: "/") }
     }
@@ -208,8 +239,8 @@ final class FileStore {
     private func visibleChildren(of url: URL) -> [String] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
         return names.filter { name in
-            if name == metadataName { return false }
-            if name.hasPrefix(".") && !showDotFiles { return false }
+            if isMetadataName(name) { return false }
+            if Self.isDotName(name) && !showDotFiles { return false }
             return true
         }
     }

@@ -474,7 +474,9 @@ extension WiredServer {
         try hideDropBoxContents(toPath, from: c)
         guard files.exists(fromURL).exists else { throw WiredError(.fileNotFound) }
         guard files.exists(files.url(for: FileStore.parent(of: toPath))).isDirectory else { throw WiredError(.fileNotFound) }
-        guard !toPath.hasPrefix(fromPath + "/") else { throw WiredError(.permissionDenied) }
+        // Into itself. Compared as bytes: a "/" next to a combining mark is
+        // part of one Character and would hide the prefix.
+        guard !toPath.utf8.starts(with: (fromPath + "/").utf8) else { throw WiredError(.permissionDenied) }
 
         let caseOnlyRename = fromPath != toPath && fromPath.lowercased() == toPath.lowercased()
         if caseOnlyRename {
