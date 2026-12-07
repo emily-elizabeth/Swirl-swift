@@ -27,7 +27,8 @@ final class ReconnectTests: XCTestCase {
     }
 
     override func tearDown() {
-        try? FileManager.default.removeItem(at: control.appendingPathComponent("freeze"))
+        // Nil when setUp skipped the test.
+        if let control { try? FileManager.default.removeItem(at: control.appendingPathComponent("freeze")) }
         for s in sessions { s.queue.sync { s.disconnect() } }
         sessions.removeAll()
     }
