@@ -65,7 +65,9 @@ fi
 # Signing. With SIGN_IDENTITY set to a Developer ID Application certificate
 # in your keychain, the app is signed for handing out: with the hardened
 # runtime and a secure timestamp, which notarization requires. Without it, an
-# ad-hoc signature, which is enough to run it on this Mac.
+# ad-hoc signature, which is enough to run it on this Mac. CODESIGN_IDENTITY
+# works as well.
+SIGN_IDENTITY="${SIGN_IDENTITY:-$CODESIGN_IDENTITY}"
 if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
     codesign --verify --strict --verbose=2 "$APP"
