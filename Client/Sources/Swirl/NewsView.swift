@@ -12,7 +12,8 @@ struct NewsView: View {
 
     var body: some View {
         List {
-            ForEach(session.news) { post in  // newest first
+            // The session keeps the news oldest first; the newest goes on top.
+            ForEach(session.news.reversed()) { post in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text(post.nick).bold()

@@ -84,8 +84,10 @@ namespace Swirl.Windows
             }
             var bold = new Font(view.Font, FontStyle.Bold);
             var small = new Font(view.Font.FontFamily, Math.Max(7f, view.Font.Size * 0.85f));
-            foreach (var p in Session.News) // newest first
+            // The session keeps the news oldest first; the newest goes on top.
+            for (int i = Session.News.Count - 1; i >= 0; i--)
             {
+                var p = Session.News[i];
                 if (view.TextLength > 0) view.AppendText("\n\n");
                 view.SelectionStart = view.TextLength;
                 view.SelectionFont = bold;
