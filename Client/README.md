@@ -84,8 +84,8 @@ folder downloads, search and resumed downloads:
 SWIRL_TEST_ADDRESS=127.0.0.1:2000 SWIRL_TEST_ADMIN_PASSWORD=<password> swift test
 ```
 
-Without those variables only the tests that need no server run (`WireTests`);
-the rest are skipped.
+Without those variables only the tests that need no server run
+(`WireTests` and `ErrorAttributionTests`); the rest are skipped.
 
 The reconnect tests also need a deliberately unreliable proxy in front of the
 server, which they tell to cut or freeze connections:
@@ -113,6 +113,9 @@ SWIRL_TEST_PROXY_ADDRESS=127.0.0.1:3000 SWIRL_TEST_PROXY_CONTROL=/tmp/proxyctl s
 - Bookmark passwords are stored in the login keychain as "Swirl Wired
   bookmarks" items. A build made with `swift run` isn't signed, so after each
   rebuild macOS may ask once to let Swirl read them; choose Always Allow.
-- Wired 1.1 errors don't say which command they belong to, so Swirl matches
-  each error to the last command it sent (for example "Upload /x: File or
-  Directory Exists").
+- Wired 1.1 errors don't say which command they belong to. Swirl keeps the
+  commands it is still waiting on and reports an error for the oldest of them
+  that can cause it (for example "Upload /x: File or Directory Exists"). After
+  a command that has no reply of its own it sends a `PING`; the answer to that
+  tells it the command went through. This relies on the server answering in
+  order, which the original server does.

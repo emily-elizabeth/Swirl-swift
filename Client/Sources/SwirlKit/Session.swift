@@ -77,8 +77,16 @@ public final class WiredSession {
     private var pendingGroupAccounts: [String] = []
     private var privateChatInvites: [UInt32?] = []
     private var quietFolders: Set<String> = []
-    /// Wired errors carry no context, so remember what was asked last.
-    private var lastCommand: (name: String, key: String)?
+    /// A command that was sent and whose outcome isn't known yet.
+    private struct SentCommand {
+        let name: String
+        let key: String
+        let sent = Date()
+    }
+    /// Wired errors don't say which command they answer, so the commands still
+    /// open are kept here, oldest first, and an error goes to the first one
+    /// that can produce it (see `takeCommand(failingWith:)`).
+    private var unanswered: [SentCommand] = []
 
     private struct TransferRuntime {
         var partialURL: URL?
@@ -333,10 +341,9 @@ public final class WiredSession {
     }
 
     private func sendPing() {
-        guard status == .connected, let connection else { return }
+        guard status == .connected, connection != nil else { return }
         awaitingPong = true
-        // Sent directly so it doesn't disturb which command errors are matched to.
-        connection.send("PING")
+        send("PING")
         scheduleKeepalive(after: pongTimeout) { $0.pongMissed() }
     }
 
@@ -403,13 +410,85 @@ public final class WiredSession {
         privateChatInvites.removeAll()
         searchResults = nil
         searching = false
-        lastCommand = nil
+        unanswered.removeAll()
         myID = 0
     }
 
     private func send(_ name: String, _ fields: [String] = [], key: String = "") {
-        lastCommand = (name, key)
+        dropUnansweredCommands()
+        unanswered.append(SentCommand(name: name, key: key))
         connection?.send(name, fields)
+        // A command that succeeds without a reply is followed by a PING. The
+        // 202 for it comes after any error the command caused, so it tells
+        // when the command is settled.
+        if name != "PING" && !Self.answeredCommands.contains(name) { send("PING") }
+    }
+
+    // MARK: Matching replies to commands
+
+    /// Commands a server answers with a message of their own when they
+    /// succeed. The others succeed silently; `send` puts a PING behind them.
+    private static let answeredCommands: Set<String> = [
+        "GET", "PUT", "STAT", "LIST", "SEARCH", "INFO", "WHO", "NEWS", "PRIVCHAT",
+        "READUSER", "READGROUP", "USERS", "GROUPS", "PING",
+    ]
+
+    /// The errors each command can come back with, from RFC 2 §6.2 and from
+    /// what servers do in practice. 500 to 503 can follow any command.
+    private static let possibleErrors: [String: Set<Int>] = [
+        "SAY": [516], "ME": [516], "TOPIC": [516], "BROADCAST": [516], "MSG": [512],
+        "WHO": [516], "INVITE": [512, 516], "JOIN": [516],
+        "INFO": [512, 516], "KICK": [512, 515, 516], "BAN": [512, 515, 516],
+        "POST": [516], "CLEARNEWS": [516],
+        "LIST": [520], "STAT": [520], "SEARCH": [520], "GET": [516, 520, 523], "PUT": [516, 520, 521, 522, 523],
+        "FOLDER": [516, 520, 521], "DELETE": [516, 520], "MOVE": [516, 520, 521],
+        "COMMENT": [516, 520, 521], "TYPE": [516, 520],
+        "USERS": [516], "GROUPS": [516], "READUSER": [513, 516], "READGROUP": [513, 516],
+        "CREATEUSER": [513, 514, 516], "CREATEGROUP": [514, 516], "EDITUSER": [513, 516], "EDITGROUP": [513, 516],
+        "DELETEUSER": [513, 516], "DELETEGROUP": [513, 516],
+    ]
+
+    private static func canFail(_ name: String, with code: Int) -> Bool {
+        name != "PING" && ((500...503).contains(code) || possibleErrors[name]?.contains(code) == true)
+    }
+
+    /// How long a command stays open without an answer. One that a server
+    /// never answers would otherwise collect every later error it could
+    /// have caused.
+    private static let answerLifetime: TimeInterval = 30
+
+    private func dropUnansweredCommands() {
+        let cutoff = Date().addingTimeInterval(-Self.answerLifetime)
+        guard let first = unanswered.first, first.sent < cutoff else { return }
+        for command in unanswered where command.sent < cutoff && command.name == "FOLDER" { quietFolders.remove(command.key) }
+        unanswered.removeAll { $0.sent < cutoff }
+    }
+
+    /// Notes that the answer to a command arrived: to the oldest open one with
+    /// one of these names and, if given, this key.
+    private func noteAnswer(to names: String..., key: String? = nil) {
+        if let i = unanswered.firstIndex(where: { names.contains($0.name) && (key == nil || $0.key == key) }) {
+            settle(through: i)
+        }
+    }
+
+    /// The command an error with this code belongs to: the oldest open one that can produce it.
+    private func takeCommand(failingWith code: Int) -> SentCommand? {
+        dropUnansweredCommands()
+        guard let i = unanswered.firstIndex(where: { Self.canFail($0.name, with: code) }) else { return nil }
+        let command = unanswered[i]
+        settle(through: i)
+        return command
+    }
+
+    /// Closes the command at `index`, and with it the commands before it that
+    /// succeed silently: a server that answers in order, as the original
+    /// does, would have sent an error for one of those first. Commands with
+    /// a reply of their own stay open until it comes.
+    private func settle(through index: Int) {
+        let earlier = unanswered[..<index]
+        for command in earlier where command.name == "FOLDER" { quietFolders.remove(command.key) }
+        unanswered.replaceSubrange(...index, with: earlier.filter { Self.answeredCommands.contains($0.name) })
     }
 
     static let clientVersion: String = {
@@ -426,6 +505,22 @@ public final class WiredSession {
     /// Not private, so that tests can feed in messages without a server. Like
     /// everything else here, it has to be called on `queue`.
     func handle(_ m: WiredMessage) {
+        switch m.code {
+        case 202: noteAnswer(to: "PING")
+        case 308: noteAnswer(to: "INFO")
+        case 311: noteAnswer(to: "WHO", key: m[0])
+        case 321: noteAnswer(to: "NEWS")
+        case 330: noteAnswer(to: "PRIVCHAT")
+        case 400, 401: noteAnswer(to: "GET", "PUT", key: m[0])
+        case 402: noteAnswer(to: "STAT", key: m[0])
+        case 411: noteAnswer(to: "LIST", key: m[0])
+        case 421: noteAnswer(to: "SEARCH")
+        case 600: noteAnswer(to: "READUSER", key: m[0])
+        case 601: noteAnswer(to: "READGROUP", key: m[0])
+        case 611: noteAnswer(to: "USERS")
+        case 621: noteAnswer(to: "GROUPS")
+        default: break
+        }
         switch m.code {
         case 200: serverInformation(m)
         case 201: loginSucceeded(m)
@@ -483,6 +578,8 @@ public final class WiredSession {
 
     private func loginSucceeded(_ m: WiredMessage) {
         myID = m.id(0)
+        // Nothing asked for before this login can still be answered.
+        unanswered.removeAll()
         let wasReconnecting = isReconnecting
         status = .connected
         reconnectAttempt = 0
@@ -639,7 +736,7 @@ public final class WiredSession {
         if let me { room.users = [me] }
         rooms[roomID] = room
         let invite = privateChatInvites.isEmpty ? nil : privateChatInvites.removeFirst()
-        if let invite { connection?.send("INVITE", [String(invite), String(roomID)]) }
+        if let invite { send("INVITE", [String(invite), String(roomID)], key: nick(invite)) }
     }
 
     private func invited(_ m: WiredMessage) {
@@ -681,8 +778,7 @@ public final class WiredSession {
             }
             return
         }
-        let command = lastCommand
-        lastCommand = nil
+        let command = takeCommand(failingWith: m.code)
         let error = ConnectionError(text)
         switch command?.name {
         case "GET", "PUT":
@@ -725,7 +821,9 @@ public final class WiredSession {
             "CREATEUSER": "Create account", "CREATEGROUP": "Create group", "EDITUSER": "Edit account",
             "EDITGROUP": "Edit group", "DELETEUSER": "Delete account", "DELETEGROUP": "Delete group",
             "READUSER": "Read account", "READGROUP": "Read group", "USERS": "List accounts", "GROUPS": "List groups",
-            "SEARCH": "Search", "INVITE": "Invite", "JOIN": "Join",
+            "SEARCH": "Search", "INVITE": "Invite", "JOIN": "Join", "DECLINE": "Decline", "LEAVE": "Leave",
+            "SAY": "Chat", "ME": "Chat", "WHO": "User list", "NEWS": "News", "PRIVCHAT": "Private chat",
+            "NICK": "Nick", "STATUS": "Status", "ICON": "Icon",
         ]
         let label = labels[name] ?? name
         return key.isEmpty ? label : "\(label) \(key)"
@@ -809,7 +907,7 @@ public final class WiredSession {
         invitations.removeAll { $0.chat == invitation.chat }
         rooms[invitation.chat] = ChatRoom(id: invitation.chat)
         send("JOIN", [String(invitation.chat)])
-        send("WHO", [String(invitation.chat)])
+        send("WHO", [String(invitation.chat)], key: String(invitation.chat))
         changed()
     }
 
