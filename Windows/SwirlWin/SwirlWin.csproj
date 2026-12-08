@@ -44,6 +44,12 @@
     <Reference Include="System.Drawing" />
     <Reference Include="System.Security" />
     <Reference Include="System.Windows.Forms" />
+    <!-- WPF, for its spell-checking text box (SpellTextBox.cs). -->
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="WindowsFormsIntegration" />
   </ItemGroup>
   <ItemGroup>
     <!-- The forms are built in code; SubType keeps Visual Studio from opening the designer. -->
@@ -54,6 +60,7 @@
     <Compile Include="FilesPanel.cs"><SubType>Code</SubType></Compile>
     <Compile Include="MainForm.cs"><SubType>Code</SubType></Compile>
     <Compile Include="Program.cs" />
+    <Compile Include="SpellTextBox.cs"><SubType>Code</SubType></Compile>
     <Compile Include="Sounds.cs" />
     <Compile Include="UiHelpers.cs"><SubType>Code</SubType></Compile>
   </ItemGroup>

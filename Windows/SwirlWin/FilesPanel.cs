@@ -38,7 +38,7 @@ namespace Swirl.Windows
 
             post.Click += (s, e) =>
             {
-                var text = InputDialog.Ask(FindForm(), "Post News", "Your post:", "", "Post", multiline: true);
+                var text = InputDialog.Ask(FindForm(), "Post News", "Your post:", "", "Post", multiline: true, spellCheck: true);
                 if (!string.IsNullOrWhiteSpace(text)) Session.PostNews(text.Trim().Replace("\r\n", "\n"));
             };
             reload.Click += (s, e) => Session.ReloadNews();

@@ -117,6 +117,7 @@ struct ChatView: View {
 
     private var inputBar: some View {
         TextField("Message", text: $input, axis: .vertical)
+            .spellChecked()
             .chatFont()
             .textFieldStyle(.plain)
             // Nothing can be sent while reconnecting; typed text stays put.
@@ -347,6 +348,7 @@ struct MessagesView: View {
                 Divider()
                 if online {
                     TextField("Message to \(conversation.nick)", text: $input, axis: .vertical)
+                        .spellChecked()
                         .chatFont()
                         .textFieldStyle(.plain)
                         .lineLimit(1...5)

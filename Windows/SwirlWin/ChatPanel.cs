@@ -17,7 +17,7 @@ namespace Swirl.Windows
         private readonly LinkLabel editTopic;
         private readonly Button leaveButton;
         private readonly RichTextBox transcript;
-        private readonly TextBox input;
+        private readonly SpellTextBox input;
         private readonly Panel inputHolder;
         private readonly UserList users;
         private string fontKey;
@@ -59,7 +59,7 @@ namespace Swirl.Windows
                 Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, DetectUrls = true,
                 BackColor = SystemColors.Window, HideSelection = false, ScrollBars = RichTextBoxScrollBars.Vertical,
             };
-            input = new TextBox { Dock = DockStyle.Bottom };
+            input = new SpellTextBox { Dock = DockStyle.Bottom };
             inputHolder = new Panel { Dock = DockStyle.Bottom, Height = input.PreferredHeight + Dpi.S(12), Padding = new Padding(Dpi.S(6)) };
             inputHolder.Controls.Add(input);
 
@@ -163,7 +163,7 @@ namespace Swirl.Windows
 
         private void EditTopic()
         {
-            var text = InputDialog.Ask(FindForm(), "Change Topic", "New topic:", Room?.Topic?.Text ?? "", "Set Topic");
+            var text = InputDialog.Ask(FindForm(), "Change Topic", "New topic:", Room?.Topic?.Text ?? "", "Set Topic", spellCheck: true);
             if (text != null) Session.SetTopic(text, roomId);
         }
 
@@ -381,7 +381,7 @@ namespace Swirl.Windows
 
         private void Remove(User user, bool ban)
         {
-            var reason = InputDialog.Ask(FindForm(), (ban ? "Ban " : "Kick ") + user.Nick, "Reason (optional):", "", ban ? "Ban" : "Kick");
+            var reason = InputDialog.Ask(FindForm(), (ban ? "Ban " : "Kick ") + user.Nick, "Reason (optional):", "", ban ? "Ban" : "Kick", spellCheck: true);
             if (reason == null) return;
             if (ban) Session.Ban(user.Id, reason); else Session.Kick(user.Id, reason);
         }
@@ -393,7 +393,7 @@ namespace Swirl.Windows
         private readonly MainForm owner;
         private readonly ListBox conversations;
         private readonly RichTextBox thread;
-        private readonly TextBox input;
+        private readonly SpellTextBox input;
         private readonly Label offline;
         private readonly Panel messageInputHolder;
         private bool syncing;
@@ -413,7 +413,7 @@ namespace Swirl.Windows
             leftPanel.Controls.Add(closeButton);
 
             thread = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = SystemColors.Window, DetectUrls = true };
-            input = new TextBox { Dock = DockStyle.Bottom };
+            input = new SpellTextBox { Dock = DockStyle.Bottom };
             offline = new Label { Dock = DockStyle.Bottom, ForeColor = SystemColors.GrayText, AutoSize = false, Height = Dpi.S(26), TextAlign = ContentAlignment.MiddleLeft, Visible = false };
             messageInputHolder = new Panel { Dock = DockStyle.Bottom, Height = input.PreferredHeight + Dpi.S(12), Padding = new Padding(Dpi.S(6)) };
             messageInputHolder.Controls.Add(input);
