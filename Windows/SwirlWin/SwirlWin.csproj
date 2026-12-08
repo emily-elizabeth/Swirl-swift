@@ -54,6 +54,7 @@
     <Compile Include="FilesPanel.cs"><SubType>Code</SubType></Compile>
     <Compile Include="MainForm.cs"><SubType>Code</SubType></Compile>
     <Compile Include="Program.cs" />
+    <Compile Include="Sounds.cs" />
     <Compile Include="UiHelpers.cs"><SubType>Code</SubType></Compile>
   </ItemGroup>
   <ItemGroup>

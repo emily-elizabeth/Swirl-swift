@@ -34,6 +34,10 @@ client in `../Client` does.
 - **Chat font**: pick any installed font and size for chat, private messages
   and news in File > Settings, or use View > Bigger Text (Ctrl++), Smaller
   Text (Ctrl+-) and Actual Size (Ctrl+0)
+- **Sounds**: File > Settings > Choose Sounds gives each of these its own
+  sound, or none: connected, user joined, user left, chat, private message,
+  news posted and transfers finished. Pick one of the sounds that come with
+  Windows or a .wav file of your own.
 
 ## Building in Visual Studio 2019
 
@@ -83,6 +87,7 @@ SwirlWin/        the Windows Forms app (.NET Framework 4.8)
   ChatPanel.cs     chat transcript, user list, private messages
   FilesPanel.cs    news, files, transfers
   AccountsPanel.cs account editor and the info/settings dialogs
+  Sounds.cs        the sounds for events and the dialog to choose them
 Tests/SwirlNet.Tests/  integration tests (not in the solution)
 ```
 

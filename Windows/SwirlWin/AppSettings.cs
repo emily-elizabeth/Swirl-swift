@@ -168,6 +168,18 @@ namespace Swirl.Windows
             Save();
         }
 
+        // MARK: Sounds
+
+        /// <summary>What plays for an event; see <see cref="Sounds"/> for the values.</summary>
+        public static string Sound(SoundEvent e)
+        {
+            var v = Get("sound." + e);
+            // Something in the settings file that can't be a path counts as nothing chosen.
+            return v.Length == 0 || v.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ? Sounds.DefaultFor(e) : v;
+        }
+
+        public static void SetSound(SoundEvent e, string choice) => Set("sound." + e, choice);
+
         public static string LastAddress
         {
             get { return Get("lastAddress"); }

@@ -29,6 +29,10 @@ Wired 1.x servers.
   font; changes apply to open connections immediately
 - **Chat font**: pick the font and size for chat, private messages and news in
   Settings, or use View > Bigger Text (⌘=), Smaller Text (⌘-) and Actual Size (⌘0)
+- **Sounds**: Settings > Sounds gives each of these its own sound, or none:
+  connected, user joined, user left, chat, private message, news posted and
+  transfers finished. The list has the sounds in the system's Sounds folders
+  and any you put in `~/Library/Sounds`.
 
 ## Build and run
 

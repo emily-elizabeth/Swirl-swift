@@ -355,12 +355,27 @@ namespace Swirl.Core
     /// <summary>Reconnecting: the connection dropped and Swirl is getting it back by itself.</summary>
     public enum ConnectionStatus { Disconnected, Connecting, Connected, Reconnecting, Failed }
 
-    public enum NotificationKind { PrivateMessage, Broadcast, Invitation, Error, Kicked, Disconnected }
+    /// <summary>
+    /// Connected: logged in, the first time and after each reconnect. UserJoined and
+    /// UserLeft: someone else came into or left a chat, or the server when the chat
+    /// is 1 (also when kicked or banned). Chat: a line someone else wrote in a chat.
+    /// NewsPosted: a post that was added to the news while connected.
+    /// </summary>
+    public enum NotificationKind
+    {
+        PrivateMessage, Broadcast, Invitation, Error, Kicked, Disconnected,
+        Connected, UserJoined, UserLeft, Chat, NewsPosted
+    }
 
-    /// <summary>Something worth interrupting the user for.</summary>
+    /// <summary>
+    /// What happened, for a UI that tells the user about it (with a dialog, a sound, …).
+    /// The state it belongs to is already up to date when it is raised.
+    /// </summary>
     public sealed class SessionNotification
     {
         public NotificationKind Kind { get; set; }
+        /// <summary>The chat, for UserJoined, UserLeft and Chat.</summary>
+        public uint Chat { get; set; }
         public uint UserId { get; set; }
         public string Nick { get; set; }
         public string Text { get; set; }

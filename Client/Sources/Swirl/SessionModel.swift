@@ -78,13 +78,18 @@ final class SessionModel: ObservableObject {
     private(set) var lastPassword = ""
 
     private var defaultsObserver: NSObjectProtocol?
+    /// A transfer has finished and the sound for that hasn't played yet.
+    private var transferSoundDue = false
 
     init() {
         session = WiredSession(
             identity: .init(nick: Preferences.nick, status: Preferences.status, icon: 0, image: Preferences.image),
             downloadsFolder: Preferences.downloadsFolder
         )
-        session.onChange = { [weak self] in self?.objectWillChange.send() }
+        session.onChange = { [weak self] in
+            self?.objectWillChange.send()
+            self?.playTransferSoundIfDue()
+        }
         session.onEvent = { [weak self] event in self?.handle(event) }
         // Settings edits apply to open connections straight away.
         defaultsObserver = NotificationCenter.default.addObserver(
@@ -131,10 +136,23 @@ final class SessionModel: ObservableObject {
 
     private func handle(_ event: SessionEvent) {
         switch event {
+        case .connected:
+            SoundEvent.connected.play()
+        case .userJoined:
+            SoundEvent.userJoined.play()
+        case .userLeft:
+            SoundEvent.userLeft.play()
+        case .chat:
+            SoundEvent.chat.play()
         case .privateMessage(let from, _, _):
             if !(selection == .messages && selectedConversation == from) {
-                NSSound(named: "Pop")?.play()
+                SoundEvent.privateMessage.play()
             }
+        case .newsPosted:
+            SoundEvent.newsPosted.play()
+        case .transferFinished:
+            // Played from `onChange`, which follows every change to a transfer.
+            transferSoundDue = true
         case .broadcast(let nick, let text):
             alert = AlertMessage(title: "Broadcast from \(nick)", message: text)
         case .invitation(let invitation):
@@ -150,6 +168,14 @@ final class SessionModel: ObservableObject {
                 alert = AlertMessage(title: "Disconnected", message: reason ?? "The server closed the connection.")
             }
         }
+    }
+
+    /// One sound for a folder or a batch of files: it waits until none of them
+    /// is under way any more, however the last one ends.
+    private func playTransferSoundIfDue() {
+        guard transferSoundDue, !session.transfers.contains(where: { $0.state.isActive }) else { return }
+        transferSoundDue = false
+        SoundEvent.transferFinished.play()
     }
 
     /// Drops what refers to users and chats of a connection that is over.

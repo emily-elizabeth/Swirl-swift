@@ -21,6 +21,13 @@ struct SettingsView: View {
     private enum Field { case nick, status }
 
     var body: some View {
+        TabView {
+            general.tabItem { Label("General", systemImage: "gearshape") }
+            SoundSettings().tabItem { Label("Sounds", systemImage: "speaker.wave.2") }
+        }
+    }
+
+    private var general: some View {
         Form {
             Section {
                 TextField("Nick", text: $nickDraft, prompt: Text(Preferences.defaultNick))

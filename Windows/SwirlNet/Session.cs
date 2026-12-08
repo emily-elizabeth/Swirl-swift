@@ -835,6 +835,7 @@ namespace Swirl.Core
             else Banner = null;     // not the one of the server this window showed before
             StatusChanged?.Invoke();
             completion?.Invoke(true, null);
+            Notify(new SessionNotification { Kind = NotificationKind.Connected });
         }
 
         /// <summary>
@@ -858,6 +859,7 @@ namespace Swirl.Core
             News.Add(post);
             if (newsListsUnderWay > 0) newsPostedMeanwhile.Add(post);
             NewsChanged?.Invoke();
+            Notify(new SessionNotification { Kind = NotificationKind.NewsPosted, Nick = post.Nick, Text = post.Text });
         }
 
         private void OnNewsDone()
@@ -919,7 +921,10 @@ namespace Swirl.Core
         private void OnChat(WiredMessage m, bool action)
         {
             uint roomId = m.Id(0), userId = m.Id(1);
-            AddLine(roomId, action ? ChatLineKind.Action : ChatLineKind.Say, m[2], NickOf(userId), userId);
+            string nick = NickOf(userId);
+            AddLine(roomId, action ? ChatLineKind.Action : ChatLineKind.Say, m[2], nick, userId);
+            if (Rooms.ContainsKey(roomId) && userId != MyId)
+                Notify(new SessionNotification { Kind = NotificationKind.Chat, Chat = roomId, UserId = userId, Nick = nick, Text = m[2] });
         }
 
         private void OnClientJoined(WiredMessage m)
@@ -933,6 +938,7 @@ namespace Swirl.Core
             UsersChanged?.Invoke(roomId);
             if (!room.IsPublic) RoomsChanged?.Invoke();
             AddLine(roomId, ChatLineKind.Event, user.Nick + " joined.", "", 0);
+            if (user.Id != MyId) Notify(new SessionNotification { Kind = NotificationKind.UserJoined, Chat = roomId, UserId = user.Id, Nick = user.Nick });
         }
 
         private void OnClientLeft(WiredMessage m)
@@ -947,6 +953,7 @@ namespace Swirl.Core
             if (!room.IsPublic) RoomsChanged?.Invoke();
             AddLine(roomId, ChatLineKind.Event, user.Nick + " left.", "", 0);
             if (roomId == Wired.PublicChat) RemoveEverywhere(userId);
+            if (userId != MyId) Notify(new SessionNotification { Kind = NotificationKind.UserLeft, Chat = roomId, UserId = userId, Nick = user.Nick });
         }
 
         private void RemoveEverywhere(uint userId)
@@ -1037,6 +1044,7 @@ namespace Swirl.Core
                 removedByServer = true;
                 Notify(new SessionNotification { Kind = NotificationKind.Kicked, Nick = killerNick, Text = reason, Banned = banned });
             }
+            else Notify(new SessionNotification { Kind = NotificationKind.UserLeft, Chat = Wired.PublicChat, UserId = victim, Nick = victimNick });
         }
 
         private void OnUserInfo(WiredMessage m)

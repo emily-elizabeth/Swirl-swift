@@ -320,10 +320,24 @@ public struct TransferItem: Identifiable, Equatable {
     }
 }
 
+/// What happened, for a UI that tells the user about it (with a dialog, a
+/// sound, …). The state these belong to is already up to date when they
+/// are sent.
 public enum SessionEvent {
+    /// Logged in, the first time and after each reconnect.
+    case connected
+    /// Someone else came into a chat; `room` is 1 when they logged in to the server.
+    case userJoined(room: UInt32, nick: String)
+    /// Someone else left a chat, or the server when `room` is 1 (also when kicked or banned).
+    case userLeft(room: UInt32, nick: String)
+    /// A line someone else wrote in a chat.
+    case chat(room: UInt32, from: UInt32, nick: String, text: String)
     case privateMessage(from: UInt32, nick: String, text: String)
     case broadcast(nick: String, text: String)
     case invitation(Invitation)
+    /// A post that was added to the news while connected.
+    case newsPosted(NewsPost)
+    case transferFinished(TransferItem)
     case error(String)
     case kicked(by: String, reason: String, banned: Bool)
     case disconnected(String?)

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
-using System.Media;
 using System.Windows.Forms;
 using Swirl.Core;
 
@@ -28,6 +27,8 @@ namespace Swirl.Windows
         private readonly ToolStripMenuItem bookmarksMenu;
         private readonly Panel reconnectBar;
         private readonly Label reconnectLabel;
+        /// <summary>A transfer has finished and the sound for that hasn't played yet.</summary>
+        private bool transferSoundDue;
         private readonly Timer reconnectTicker;
         private bool wasConnected;
         private string lastAddress = "", lastLogin = "", lastPassword = "";
@@ -124,6 +125,12 @@ namespace Swirl.Windows
             Session.ConversationsChanged += UpdateTabTitles;
             Session.TransfersChanged += UpdateTabTitles;
             Session.TransferChanged += t => UpdateTabTitles();
+            Session.TransfersChanged += PlayTransferSoundIfDue;
+            Session.TransferChanged += t =>
+            {
+                if (t.State == TransferState.Finished) transferSoundDue = true;
+                PlayTransferSoundIfDue();
+            };
             Session.Notification += n => BeginInvoke((Action)(() => ShowNotification(n)));
             AppSettings.Changed += ApplySettings;
             Bookmarks.Changed += BuildBookmarksMenu;
@@ -338,17 +345,43 @@ namespace Swirl.Windows
             return ContainsFocus && tabs.SelectedTab == messagesPage && messages.SelectedUser == userId;
         }
 
+        /// <summary>
+        /// One sound for a folder or a batch of files: it waits until none of them is
+        /// under way any more, however the last one ends.
+        /// </summary>
+        private void PlayTransferSoundIfDue()
+        {
+            if (!transferSoundDue || Session.Transfers.Any(t => t.IsActive)) return;
+            transferSoundDue = false;
+            Sounds.Play(SoundEvent.TransferFinished);
+        }
+
         private void ShowNotification(SessionNotification n)
         {
             if (IsDisposed) return;
             switch (n.Kind)
             {
+                case NotificationKind.Connected:
+                    Sounds.Play(SoundEvent.Connected);
+                    break;
+                case NotificationKind.UserJoined:
+                    Sounds.Play(SoundEvent.UserJoined);
+                    break;
+                case NotificationKind.UserLeft:
+                    Sounds.Play(SoundEvent.UserLeft);
+                    break;
+                case NotificationKind.Chat:
+                    Sounds.Play(SoundEvent.Chat);
+                    break;
                 case NotificationKind.PrivateMessage:
                     if (!IsShowingConversation(n.UserId))
                     {
-                        SystemSounds.Asterisk.Play();
+                        Sounds.Play(SoundEvent.PrivateMessage);
                         if (!ContainsFocus) NativeMethods.Flash(this);
                     }
+                    break;
+                case NotificationKind.NewsPosted:
+                    Sounds.Play(SoundEvent.NewsPosted);
                     break;
                 case NotificationKind.Broadcast:
                     NativeMethods.Flash(this);

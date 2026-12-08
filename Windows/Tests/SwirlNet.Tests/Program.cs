@@ -227,12 +227,19 @@ namespace Swirl.Tests
             var guest = Connected("Guest", false);
             uint guestId = guest.Get(s => s.MyId), adminId = admin.Get(s => s.MyId);
             Check(admin.Eventually(s => s.Users.Any(u => u.Nick == "Guest")), "admin sees guest join");
+            Check(admin.Get(s => s.Notifications().Any(n => n.Kind == NotificationKind.UserJoined && n.Nick == "Guest" && n.Chat == Wired.PublicChat)),
+                  "a user joining is a notification");
+            Check(guest.Get(s => s.Notifications().Any(n => n.Kind == NotificationKind.Connected)), "logging in is a notification");
 
             var lines = new List<string>();
             guest.Do(s => s.ChatLineAdded += (room, line) => lines.Add(line.Kind + ":" + line.Nick + ":" + line.Text));
             admin.Do(s => s.Say("hello\r\nsecond line"));
             Check(guest.Eventually(s => lines.Contains("Say:Admin:hello") && lines.Contains("Say:Admin:second line")),
                   "multi-line chat arrives as separate lines (raised through ChatLineAdded)");
+            Check(guest.Get(s => s.Notifications().Any(n => n.Kind == NotificationKind.Chat && n.Nick == "Admin" && n.Text == "hello")),
+                  "what others say is a notification");
+            Check(admin.Eventually(s => s.PublicRoom.Lines.Any(l => l.Text == "second line")) &&
+                  !admin.Get(s => s.Notifications().Any(n => n.Kind == NotificationKind.Chat)), "what I say myself is not");
 
             guest.Do(s => s.Action("waves"));
             Check(admin.Eventually(s => s.PublicRoom.Lines.Any(l => l.Kind == ChatLineKind.Action && l.Text == "waves" && l.UserId == guestId)), "action message");
@@ -304,6 +311,8 @@ namespace Swirl.Tests
             var marker = "news " + Guid.NewGuid();
             guest.Do(s => s.PostNews(marker));
             Check(admin.Eventually(s => s.News.LastOrDefault()?.Text == marker && s.News.Last().Nick == "Guest"), "posted news arrives");
+            Check(admin.Get(s => s.Notifications().Any(n => n.Kind == NotificationKind.NewsPosted && n.Nick == "Guest" && n.Text == marker)),
+                  "a new post is a notification");
             // The reloaded list holds new objects, so its last post is another one.
             var announced = admin.Get(s => s.News.LastOrDefault());
             admin.Do(s => s.ReloadNews());

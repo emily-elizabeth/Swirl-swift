@@ -431,6 +431,8 @@ namespace Swirl.Windows
         private readonly TextBox nick, status, downloads;
         private readonly PictureBox iconPreview;
         private readonly Label fontPreview;
+        /// <summary>The sound chosen for each event, as the Sounds dialog left it.</summary>
+        private readonly Dictionary<SoundEvent, string> sounds = new Dictionary<SoundEvent, string>();
         private byte[] icon;
         private string fontName;
         private float fontSize;
@@ -468,6 +470,8 @@ namespace Swirl.Windows
             var resetFont = new Button { Text = "Reset", AutoSize = true };
             var fontRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             fontRow.Controls.AddRange(new Control[] { fontPreview, chooseFont, resetFont });
+            foreach (SoundEvent sound in Enum.GetValues(typeof(SoundEvent))) sounds[sound] = AppSettings.Sound(sound);
+            var chooseSounds = new Button { Text = "Choose Sounds…", AutoSize = true };
 
             int row = 0;
             Action<string, Control> add = (caption, control) =>
@@ -481,6 +485,7 @@ namespace Swirl.Windows
             add("Icon:", iconRow);
             add("Download to:", downloadsRow);
             add("Chat text:", fontRow);
+            add("Sounds:", chooseSounds);
             var note = new Label { Text = "Changes apply to open connections right away.\nThe chat font is used for chat, private messages and news;\nCtrl+plus and Ctrl+minus change its size too.", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(0, Dpi.S(10), 0, 0) };
             grid.Controls.Add(note, 1, row++);
 
@@ -537,6 +542,10 @@ namespace Swirl.Windows
                     UpdateFontPreview();
                 }
             };
+            chooseSounds.Click += (s, e) =>
+            {
+                using (var form = new SoundsForm(sounds)) form.ShowDialog(this);
+            };
             resetFont.Click += (s, e) =>
             {
                 fontName = AppSettings.DefaultChatFontName;
@@ -551,6 +560,7 @@ namespace Swirl.Windows
                 AppSettings.Status = status.Text.Trim();
                 AppSettings.Icon = icon;
                 AppSettings.DownloadsFolder = downloads.Text;
+                foreach (var pair in sounds) AppSettings.SetSound(pair.Key, pair.Value);
                 AppSettings.Save();
             };
             UpdatePreview();

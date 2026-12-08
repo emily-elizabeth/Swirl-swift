@@ -250,12 +250,15 @@ final class SessionTests: XCTestCase {
         try Data("a".utf8).write(to: localFolder.appendingPathComponent("a.txt"))
         try Data("bb".utf8).write(to: localFolder.appendingPathComponent("Inner/b.txt"))
 
+        var finished: [String] = []
         on(guest) {
+            guest.onEvent = { if case .transferFinished(let transfer) = $0 { finished.append(transfer.name) } }
             guest.upload(local, to: folder)
             guest.upload(localFolder, to: folder)
         }
         XCTAssertTrue(eventually(guest, timeout: 20) { guest.transfers.count == 3 && guest.transfers.allSatisfy { $0.state == .finished } },
                       "uploads finish: \(guest.queue.sync { guest.transfers.map(\.state) })")
+        XCTAssertEqual(guest.queue.sync { finished.sorted() }, ["a.txt", "b.txt", "payload.bin"], "each finished transfer is an event")
 
         var info: FileInfo?
         on(guest) { guest.stat(folder + "/payload.bin") { info = try? $0.get() } }

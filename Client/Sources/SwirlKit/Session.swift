@@ -9,7 +9,7 @@ public final class WiredSession {
 
     /// Called (coalesced) whenever any published state changes.
     public var onChange: (() -> Void)?
-    /// Called for things worth interrupting the user for.
+    /// Called for what a UI may tell the user about; see `SessionEvent`.
     public var onEvent: ((SessionEvent) -> Void)?
 
     public struct Identity: Equatable {
@@ -659,6 +659,7 @@ public final class WiredSession {
             banner = nil    // not the one of the server this window showed before
         }
         completion?(.success(()))
+        event(.connected)
     }
 
     /// Puts the posts of a news reply in the order `news` keeps them: oldest
@@ -687,6 +688,7 @@ public final class WiredSession {
         let roomID = m.id(0), userID = m.id(1)
         let name = nick(userID)
         addLine(action ? .action(nick: name, userID: userID) : .say(nick: name, userID: userID), m[2], to: roomID)
+        if rooms[roomID] != nil, userID != myID { event(.chat(room: roomID, from: userID, nick: name, text: m[2])) }
     }
 
     private func clientJoined(_ m: WiredMessage) {
@@ -699,6 +701,7 @@ public final class WiredSession {
             rooms[roomID]!.users.append(user)
         }
         addLine(.event, "\(user.nick) joined.", to: roomID)
+        if user.id != myID { event(.userJoined(room: roomID, nick: user.nick)) }
     }
 
     private func clientLeft(_ m: WiredMessage) {
@@ -707,6 +710,7 @@ public final class WiredSession {
         rooms[roomID]!.users.removeAll { $0.id == userID }
         addLine(.event, "\(user.nick) left.", to: roomID)
         if roomID == Wired.publicChat { removeEverywhere(userID) }
+        if userID != myID { event(.userLeft(room: roomID, nick: user.nick)) }
     }
 
     private func removeEverywhere(_ userID: UInt32) {
@@ -766,6 +770,8 @@ public final class WiredSession {
         if victim == myID {
             removedByServer = true
             event(.kicked(by: killerNick, reason: reason, banned: banned))
+        } else {
+            event(.userLeft(room: Wired.publicChat, nick: victimNick))
         }
     }
 
@@ -824,6 +830,7 @@ public final class WiredSession {
     private func newsPosted(_ post: NewsPost) {
         news.append(post)
         if newsListsUnderWay > 0 { newsPostedMeanwhile.append(post) }
+        event(.newsPosted(post))
     }
 
     private func newsDone() {
@@ -1465,6 +1472,7 @@ public final class WiredSession {
             transfers[i].transferred = transfers[i].size
             transfers[i].state = .finished
             if transfers[i].kind == .upload { list(WiredPath.parent(transfers[i].remotePath)) }
+            event(.transferFinished(transfers[i]))
         }
         changed()
     }
