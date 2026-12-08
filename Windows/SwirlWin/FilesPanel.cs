@@ -13,7 +13,7 @@ namespace Swirl.Windows
     internal sealed class NewsPanel : UserControl
     {
         private readonly MainForm owner;
-        private readonly RichTextBox view;
+        private readonly TranscriptView view;
         private readonly ToolStripButton post, clear;
         private string fontKey;
 
@@ -28,11 +28,7 @@ namespace Swirl.Windows
             clear = new ToolStripButton("Clear News…");
             bar.Items.AddRange(new ToolStripItem[] { post, reload, new ToolStripSeparator(), clear });
 
-            view = new RichTextBox
-            {
-                Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = SystemColors.Window,
-                Font = AppSettings.ChatFont, DetectUrls = true,
-            };
+            view = new TranscriptView { Dock = DockStyle.Fill, Font = AppSettings.ChatFont };
             Controls.Add(view);
             Controls.Add(bar);
 
@@ -48,7 +44,6 @@ namespace Swirl.Windows
                                     "Clear News", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) == DialogResult.OK)
                     Session.ClearNews();
             };
-            view.LinkClicked += (s, e) => { try { Process.Start(e.LinkText); } catch (Exception) { } };
 
             Session.NewsChanged += Render;
             Session.StatusChanged += UpdateButtons;
@@ -78,30 +73,19 @@ namespace Swirl.Windows
             view.Clear();
             if (Session.News.Count == 0)
             {
-                view.SelectionColor = SystemColors.GrayText;
-                view.AppendText("No news yet.");
+                view.Add("placeholder", TranscriptView.Run("muted", "No news yet."));
                 return;
             }
-            var bold = new Font(view.Font, FontStyle.Bold);
-            var small = new Font(view.Font.FontFamily, Math.Max(7f, view.Font.Size * 0.85f));
             // The session keeps the news oldest first; the newest goes on top.
             for (int i = Session.News.Count - 1; i >= 0; i--)
             {
                 var p = Session.News[i];
-                if (view.TextLength > 0) view.AppendText("\n\n");
-                view.SelectionStart = view.TextLength;
-                view.SelectionFont = bold;
-                view.SelectionColor = SystemColors.WindowText;
-                view.AppendText(p.Nick);
-                view.SelectionFont = small;
-                view.SelectionColor = SystemColors.GrayText;
-                view.AppendText("   " + Format.Date(p.Date) + "\n");
-                view.SelectionFont = view.Font;
-                view.SelectionColor = SystemColors.WindowText;
-                view.AppendText(p.Text.Replace("\r", ""));
+                view.Add("post",
+                    TranscriptView.Run("nick", p.Nick),
+                    TranscriptView.Run("date", Format.Date(p.Date)),
+                    TranscriptView.Run("body", p.Text.Replace("\r", "")));
             }
-            view.SelectionStart = 0;
-            view.ScrollToCaret();
+            view.ScrollToTop();
         }
     }
 

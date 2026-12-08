@@ -16,7 +16,7 @@ namespace Swirl.Windows
         private readonly Label topicLabel;
         private readonly LinkLabel editTopic;
         private readonly Button leaveButton;
-        private readonly RichTextBox transcript;
+        private readonly TranscriptView transcript;
         private readonly SpellTextBox input;
         private readonly Panel inputHolder;
         private readonly UserList users;
@@ -54,11 +54,7 @@ namespace Swirl.Windows
             topicBar.Controls.Add(editTopic, 1, 0);
             topicBar.Controls.Add(leaveButton, 2, 0);
 
-            transcript = new RichTextBox
-            {
-                Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, DetectUrls = true,
-                BackColor = SystemColors.Window, HideSelection = false, ScrollBars = RichTextBoxScrollBars.Vertical,
-            };
+            transcript = new TranscriptView { Dock = DockStyle.Fill };
             input = new SpellTextBox { Dock = DockStyle.Bottom };
             inputHolder = new Panel { Dock = DockStyle.Bottom, Height = input.PreferredHeight + Dpi.S(12), Padding = new Padding(Dpi.S(6)) };
             inputHolder.Controls.Add(input);
@@ -86,7 +82,6 @@ namespace Swirl.Windows
             };
 
             input.KeyDown += OnInputKey;
-            transcript.LinkClicked += (s, e) => OpenLink(e.LinkText);
             editTopic.LinkClicked += (s, e) => EditTopic();
             leaveButton.Click += (s, e) => Session.Leave(roomId);
 
@@ -169,52 +164,28 @@ namespace Swirl.Windows
 
         private void Append(ChatLine line)
         {
-            var box = transcript;
-            bool atEnd = box.SelectionStart >= box.TextLength - 1 || box.TextLength == 0;
-            var baseFont = box.Font;
-            box.SelectionStart = box.TextLength;
-            box.SelectionLength = 0;
-            if (box.TextLength > 0) box.AppendText("\n");
-
-            Write(box, Format.Time(line.Date) + "  ", SystemColors.GrayText, baseFont);
+            var time = TranscriptView.Run("time", Format.Time(line.Date) + "  ");
             switch (line.Kind)
             {
                 case ChatLineKind.Say:
-                    Write(box, line.Nick + ": ", line.UserId == Session.MyId ? Color.RoyalBlue : SystemColors.WindowText, new Font(baseFont, FontStyle.Bold));
-                    Write(box, line.Text, SystemColors.WindowText, baseFont);
+                    transcript.Add("line", time,
+                        TranscriptView.Run(line.UserId == Session.MyId ? "nick me" : "nick", line.Nick + ": "),
+                        TranscriptView.Run("text", line.Text));
                     break;
                 case ChatLineKind.Action:
-                    Write(box, "• " + line.Nick + " " + line.Text, SystemColors.WindowText, new Font(baseFont, FontStyle.Italic));
+                    transcript.Add("line", time, TranscriptView.Run("action", "• " + line.Nick + " " + line.Text));
                     break;
                 case ChatLineKind.Broadcast:
-                    Write(box, "Broadcast from " + line.Nick + ": ", Color.DarkOrange, new Font(baseFont, FontStyle.Bold));
-                    Write(box, line.Text, SystemColors.WindowText, baseFont);
+                    transcript.Add("line", time,
+                        TranscriptView.Run("broadcast", "Broadcast from " + line.Nick + ": "),
+                        TranscriptView.Run("text", line.Text));
                     break;
                 default:
-                    Write(box, line.Text, SystemColors.GrayText, baseFont);
+                    transcript.Add("line", time, TranscriptView.Run("notice", line.Text));
                     break;
             }
-            if (atEnd)
-            {
-                box.SelectionStart = box.TextLength;
-                box.ScrollToCaret();
-            }
         }
 
-        private static void Write(RichTextBox box, string text, Color color, Font font)
-        {
-            box.SelectionStart = box.TextLength;
-            box.SelectionLength = 0;
-            box.SelectionColor = color;
-            box.SelectionFont = font;
-            box.AppendText(text);
-        }
-
-        private static void OpenLink(string link)
-        {
-            try { Process.Start(new ProcessStartInfo(link) { UseShellExecute = true }); }
-            catch (Exception) { }
-        }
 
         private void OnInputKey(object sender, KeyEventArgs e)
         {
@@ -392,7 +363,7 @@ namespace Swirl.Windows
     {
         private readonly MainForm owner;
         private readonly ListBox conversations;
-        private readonly RichTextBox thread;
+        private readonly TranscriptView thread;
         private readonly SpellTextBox input;
         private readonly Label offline;
         private readonly Panel messageInputHolder;
@@ -412,7 +383,7 @@ namespace Swirl.Windows
             leftPanel.Controls.Add(conversations);
             leftPanel.Controls.Add(closeButton);
 
-            thread = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = SystemColors.Window, DetectUrls = true };
+            thread = new TranscriptView { Dock = DockStyle.Fill };
             input = new SpellTextBox { Dock = DockStyle.Bottom };
             offline = new Label { Dock = DockStyle.Bottom, ForeColor = SystemColors.GrayText, AutoSize = false, Height = Dpi.S(26), TextAlign = ContentAlignment.MiddleLeft, Visible = false };
             messageInputHolder = new Panel { Dock = DockStyle.Bottom, Height = input.PreferredHeight + Dpi.S(12), Padding = new Padding(Dpi.S(6)) };
@@ -439,7 +410,6 @@ namespace Swirl.Windows
                 if (SelectedUser.HasValue) Session.CloseConversation(SelectedUser.Value);
                 ShowConversation(null);
             };
-            thread.LinkClicked += (s, e) => { try { System.Diagnostics.Process.Start(e.LinkText); } catch (Exception) { } };
             input.KeyDown += (s, e) =>
             {
                 if (e.KeyCode != Keys.Enter) return;
@@ -586,29 +556,19 @@ namespace Swirl.Windows
             var c = SelectedUser.HasValue ? Session.Conversations.FirstOrDefault(x => x.UserId == SelectedUser.Value) : null;
             if (c == null)
             {
-                thread.SelectionColor = SystemColors.GrayText;
-                thread.AppendText(Session.Conversations.Count == 0
+                thread.Add("placeholder", TranscriptView.Run("muted", Session.Conversations.Count == 0
                     ? "Double-click someone in the chat's user list to send them a message."
-                    : "Pick a conversation on the left.");
+                    : "Pick a conversation on the left."));
                 return;
             }
-            var bold = new Font(thread.Font, FontStyle.Bold);
             foreach (var m in c.Messages)
             {
-                if (thread.TextLength > 0) thread.AppendText("\n");
-                thread.SelectionStart = thread.TextLength;
-                thread.SelectionColor = SystemColors.GrayText;
-                thread.SelectionFont = thread.Font;
-                thread.AppendText(Format.Time(m.Date) + "  ");
-                thread.SelectionColor = m.Incoming ? SystemColors.WindowText : Color.RoyalBlue;
-                thread.SelectionFont = bold;
-                thread.AppendText((m.Incoming ? c.Nick : "You") + ": ");
-                thread.SelectionColor = SystemColors.WindowText;
-                thread.SelectionFont = thread.Font;
-                thread.AppendText(m.Text);
+                thread.Add("line",
+                    TranscriptView.Run("time", Format.Time(m.Date) + "  "),
+                    TranscriptView.Run(m.Incoming ? "nick" : "nick me", (m.Incoming ? c.Nick : "You") + ": "),
+                    TranscriptView.Run("text", m.Text));
             }
-            thread.SelectionStart = thread.TextLength;
-            thread.ScrollToCaret();
+            thread.ScrollToEnd();
         }
     }
 }

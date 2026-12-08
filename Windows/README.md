@@ -45,16 +45,20 @@ client in `../Client` does.
    workload is installed.
 2. Open `Swirl.sln`.
 3. Press **F5**. `SwirlWin` is the startup project. The first build downloads
-   one NuGet package (the .NET Framework 4.8 reference assemblies), so it needs
-   an internet connection once.
+   two NuGet packages (the .NET Framework 4.8 reference assemblies and
+   Microsoft Edge WebView2), so it needs an internet connection once.
 
 The projects use the classic .NET Framework project format, which Visual
 Studio 2019 builds with its own MSBuild. Any .NET SDKs installed on the PC
 (even newer ones meant for later Visual Studio versions) don't affect it.
 
-The app ends up in `SwirlWin\bin\Debug\Swirl.exe` (or `Release`). Copy the
-whole folder, `Swirl.exe` plus `SwirlNet.dll`, to run it elsewhere. Any
-Windows 10 or 11 PC already has .NET Framework 4.8.
+The app ends up in `SwirlWin\bin\Debug\Swirl.exe` (or `Release`). To run it
+elsewhere, copy the whole folder: `Swirl.exe`, `Swirl.exe.config`,
+`SwirlNet.dll`, the two `Microsoft.Web.WebView2.*.dll` files and the
+`runtimes` folder (it holds `WebView2Loader.dll` for each kind of processor).
+The `.pdb` and `.xml` files can stay behind. Any Windows 10 or 11 PC already
+has .NET Framework 4.8 and the WebView2 runtime that comes with Microsoft Edge;
+if one doesn't, the chat says so and links to Microsoft's download.
 
 From a Developer Command Prompt, `msbuild Swirl.sln -restore` builds it too.
 
@@ -85,6 +89,8 @@ SwirlNet/        protocol engine (.NET Framework 4.8 class library, no UI)
 SwirlWin/        the Windows Forms app (.NET Framework 4.8)
   MainForm.cs      window, menus, tabs, connect screen, notifications
   ChatPanel.cs     chat transcript, user list, private messages
+  TranscriptView.cs  chat, message and news views (WebView2, for colour emoji)
+  SpellTextBox.cs  spell-checking text box (WPF's, hosted)
   FilesPanel.cs    news, files, transfers
   AccountsPanel.cs account editor and the info/settings dialogs
   Sounds.cs        the sounds for events and the dialog to choose them
@@ -127,6 +133,12 @@ dotnet run -- 127.0.0.1:2000 <admin password> 127.0.0.1:3000 C:\Temp\proxyctl
   **Disconnect** are in the banner. Chat history and private messages are kept;
   private chats end (the server closes them) and running transfers stop (start
   them again to resume). A kick, ban or refused login is never retried.
+- **Colour emoji**: WinForms' RichTextBox draws text with GDI, which can only
+  draw emoji in black and white, so the chat, messages and news are shown with
+  WebView2 (Edge). Text goes into the page only as text, never as HTML; the page
+  loads nothing from the internet, and links open in the default browser (web
+  and mail links only). The typing boxes are WPF's, which draws emoji in black
+  and white too.
 - Wired servers use self-signed certificates, so Swirl doesn't verify them.
   The connection is encrypted but the server's identity isn't checked. TLS
   versions are left to Windows, which covers TLS 1.2 and, where Windows still
