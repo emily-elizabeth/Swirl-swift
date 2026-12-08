@@ -50,7 +50,7 @@ namespace Swirl.Windows
             disconnectItem = new ToolStripMenuItem("&Disconnect", null, (s, e) => Session.Disconnect(), Keys.Control | Keys.D) { Enabled = false };
             fileMenu.DropDownItems.Add(disconnectItem);
             fileMenu.DropDownItems.Add(new ToolStripSeparator());
-            fileMenu.DropDownItems.Add(new ToolStripMenuItem("&Settings…", null, (s, e) => ShowSettings(), Keys.Control | Keys.Oemcomma));
+            fileMenu.DropDownItems.Add(new ToolStripMenuItem("&Settings…", null, (s, e) => ShowSettings(), Keys.Control | Keys.Oemcomma) { ShortcutKeyDisplayString = "Ctrl+," });
             fileMenu.DropDownItems.Add(new ToolStripSeparator());
             fileMenu.DropDownItems.Add(new ToolStripMenuItem("&Close Window", null, (s, e) => Close(), Keys.Control | Keys.W));
             var helpMenu = new ToolStripMenuItem("&Help");
