@@ -33,6 +33,7 @@ final class SpellCheckMarkerView: NSView {
 /// Follows which text view has the keyboard in each window that has a marked field.
 enum SpellCheckWatcher {
     private static var watched: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private static var closeObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
 
     static func watch(_ window: NSWindow) {
         let key = ObjectIdentifier(window)
@@ -41,12 +42,13 @@ enum SpellCheckWatcher {
             // After AppKit has finished setting up the field editor.
             DispatchQueue.main.async { update(window) }
         }
-        var closing: NSObjectProtocol?
-        closing = NotificationCenter.default.addObserver(
+        closeObservers[key] = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
         ) { _ in
             watched[key] = nil
-            if let closing { NotificationCenter.default.removeObserver(closing) }
+            if let observer = closeObservers.removeValue(forKey: key) {
+                NotificationCenter.default.removeObserver(observer)
+            }
         }
     }
 
