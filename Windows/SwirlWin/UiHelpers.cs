@@ -236,9 +236,9 @@ namespace Swirl.Windows
     /// <summary>A small "enter some text" dialog.</summary>
     internal sealed class InputDialog : Form
     {
-        private readonly TextBox input;
+        private readonly SpellTextBox input;
 
-        private InputDialog(string title, string prompt, string initial, string okText, bool multiline)
+        private InputDialog(string title, string prompt, string initial, string okText, bool multiline, bool spellCheck)
         {
             Text = title;
             Font = SystemFonts.MessageBoxFont;
@@ -253,13 +253,18 @@ namespace Swirl.Windows
             Padding = new Padding(Dpi.S(12));
 
             var label = new Label { Text = prompt, Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 0, 0, Dpi.S(6)) };
-            input = new TextBox
+            input = new SpellTextBox
             {
+                Multiline = multiline,
+                CheckSpelling = spellCheck,
                 Text = initial ?? "",
                 Dock = multiline ? DockStyle.Fill : DockStyle.Top,
-                Multiline = multiline,
-                AcceptsReturn = multiline,
-                ScrollBars = multiline ? ScrollBars.Vertical : ScrollBars.None,
+            };
+            // Enter (in one line) and Escape close the dialog, as the OK and Cancel buttons do.
+            input.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Escape) { e.Handled = true; DialogResult = DialogResult.Cancel; }
+                else if (e.KeyCode == Keys.Enter && !multiline) { e.Handled = true; DialogResult = DialogResult.OK; }
             };
             var ok = new Button { Text = okText, DialogResult = DialogResult.OK, AutoSize = true };
             var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
@@ -278,10 +283,12 @@ namespace Swirl.Windows
             Shown += (s, e) => { input.Focus(); input.SelectAll(); };
         }
 
-        /// <summary>Returns the entered text, or null if cancelled.</summary>
-        public static string Ask(IWin32Window owner, string title, string prompt, string initial = "", string okText = "OK", bool multiline = false)
+        /// <summary>Returns the entered text, or null if cancelled. spellCheck underlines
+        /// misspelled words, for prose rather than names.</summary>
+        public static string Ask(IWin32Window owner, string title, string prompt, string initial = "", string okText = "OK",
+                                 bool multiline = false, bool spellCheck = false)
         {
-            using (var dialog = new InputDialog(title, prompt, initial, okText, multiline))
+            using (var dialog = new InputDialog(title, prompt, initial, okText, multiline, spellCheck))
                 return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.input.Text : null;
         }
     }

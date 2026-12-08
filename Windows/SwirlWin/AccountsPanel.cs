@@ -332,7 +332,7 @@ namespace Swirl.Windows
         private readonly FileItem item;
         private readonly TableLayoutPanel grid;
         private readonly Button save;
-        private TextBox comment;
+        private SpellTextBox comment;
         private ComboBox type;
         private RemoteFileInfo info;
 
@@ -407,7 +407,7 @@ namespace Swirl.Windows
                 type.SelectedIndex = Math.Max(0, (int)result.Kind - 1);
                 add("Folder type", type);
             }
-            comment = new TextBox { Text = result.Comment, Multiline = true, Height = Dpi.S(60), Width = Dpi.S(300), ScrollBars = ScrollBars.Vertical, Enabled = canEdit };
+            comment = new SpellTextBox { Multiline = true, Text = result.Comment, Height = Dpi.S(60), Width = Dpi.S(300), Enabled = canEdit };
             add("Comment", comment);
             grid.ResumeLayout();
             save.Enabled = canEdit;

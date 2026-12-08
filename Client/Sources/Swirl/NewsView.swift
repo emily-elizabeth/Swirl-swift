@@ -66,6 +66,7 @@ struct NewsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Post News").font(.headline)
                 TextEditor(text: $draft)
+                    .spellChecked()
                     .chatFont()
                     .frame(minWidth: 420, minHeight: 180)
                     .border(Color.secondary.opacity(0.3))

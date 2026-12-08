@@ -358,6 +358,7 @@ struct FileInfoView: View {
                         .disabled(!canEdit)
                     }
                     TextField("Comment", text: $comment, axis: .vertical)
+                        .spellChecked()
                         .lineLimit(2...6)
                         .disabled(!canEdit)
                 }
