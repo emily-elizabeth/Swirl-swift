@@ -61,6 +61,7 @@
     <Compile Include="MainForm.cs"><SubType>Code</SubType></Compile>
     <Compile Include="Program.cs" />
     <Compile Include="SpellTextBox.cs"><SubType>Code</SubType></Compile>
+    <Compile Include="TranscriptView.cs"><SubType>UserControl</SubType></Compile>
     <Compile Include="Sounds.cs" />
     <Compile Include="UiHelpers.cs"><SubType>Code</SubType></Compile>
   </ItemGroup>
@@ -78,6 +79,10 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Lets it build even without the .NET Framework 4.8 Developer Pack installed. -->
+    <!-- Microsoft Edge WebView2, for the chat, message and news views (TranscriptView.cs). -->
+    <PackageReference Include="Microsoft.Web.WebView2">
+      <Version>1.0.4370.26</Version>
+    </PackageReference>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies">
       <Version>1.0.3</Version>
       <PrivateAssets>all</PrivateAssets>
